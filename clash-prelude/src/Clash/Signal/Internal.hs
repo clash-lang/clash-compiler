@@ -17,6 +17,7 @@ Maintainer :  QBayLogic B.V. <devops@qbaylogic.com>
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE NamedFieldPuns #-}
+{-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE RoleAnnotations #-}
 {-# LANGUAGE StandaloneDeriving #-}
@@ -48,7 +49,6 @@ module Clash.Signal.Internal
   , KnownConf
   , KnownConfiguration
   , knownDomain
-  , knownDomainByName
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)
@@ -221,7 +221,7 @@ import Clash.Class.Num            (SaturatingNum(..))
 import Clash.CPP                  (fStrictMapSignal)
 import Clash.Magic                (clashSimulation)
 import Clash.NamedTypes
-import Clash.Promoted.Nat         (SNat (..), snatToNum, snatToNatural)
+import Clash.Promoted.Nat         (SNat(..), snatToNum)
 import Clash.XException
   (NFDataX(..), errorX, isX, deepseqX, defaultSeqX, seqX)
 
@@ -536,19 +536,6 @@ knownDomain = SDomainConfiguration
   , sResetPolarity = knownResetPolarity
   }
 
--- | Version of 'knownDomain' that takes a 'SSymbol'. For example:
---
--- >>> knownDomainByName (Proxy @System)
--- SDomainConfiguration {sPeriod = SNat @10000, sActiveEdge = SRising, sResetKind = SAsynchronous, sInitBehavior = SDefined, sResetPolarity = SActiveHigh}
-knownDomainByName
-  :: forall dom
-   . KnownDomain dom
-  => Proxy dom
-  -> SDomainConfiguration dom (KnownConf dom)
-knownDomainByName =
-  const knownDomain
-{-# INLINE knownDomainByName #-}
-
 -- | A /clock/ (and /reset/) dom with clocks running at 100 MHz
 instance KnownDomain System where
   type DomainPeriod System        = 10000
@@ -659,14 +646,22 @@ vDomain ::
   Typeable dom =>
   SDomainConfiguration dom conf ->
   VDomainConfiguration
-vDomain (SDomainConfiguration period edge reset init_ polarity) =
-  VDomainConfiguration
-    (show (typeRep @dom))
-    (snatToNatural period)
-    (case edge of {SRising -> Rising; SFalling -> Falling})
-    (case reset of {SAsynchronous -> Asynchronous; SSynchronous -> Synchronous})
-    (case init_ of {SDefined -> Defined; SUnknown -> Unknown})
-    (case polarity of {SActiveHigh -> ActiveHigh; SActiveLow -> ActiveLow})
+vDomain cfg@SDomainConfiguration{} = VDomainConfiguration
+  { vName = show $ typeRep @dom
+  , vPeriod = snatToNum cfg.sPeriod
+  , vActiveEdge = case cfg.sActiveEdge of
+      SRising -> Rising
+      SFalling -> Falling
+  , vResetKind = case cfg.sResetKind of
+      SAsynchronous -> Asynchronous
+      SSynchronous -> Synchronous
+  , vInitBehavior = case cfg.sInitBehavior of
+      SDefined -> Defined
+      SUnknown -> Unknown
+  , vResetPolarity = case cfg.sResetPolarity of
+      SActiveHigh -> ActiveHigh
+      SActiveLow -> ActiveLow
+  }
 
 -- TODO: Function might reject valid type names. Figure out what's allowed.
 isValidDomainName :: String -> Bool
@@ -704,8 +699,8 @@ isValidDomainName _ = False
 -- > -- | Here is some documentation for vCustomDomain
 -- > createDomain vSystem{vName="CustomDomain"}
 createDomain :: VDomainConfiguration -> Q [Dec]
-createDomain (VDomainConfiguration name period edge reset init_ polarity) =
-  if isValidDomainName name then do
+createDomain cfg@VDomainConfiguration{} =
+  if isValidDomainName cfg.vName then do
     kdType <- [t| KnownDomain $nameT |]
     kpType <- [t| $periodT |]
     keType <- [t| $edgeT |]
@@ -713,67 +708,59 @@ createDomain (VDomainConfiguration name period edge reset init_ polarity) =
     kiType <- [t| $initT |]
     koType <- [t| $polarityT |]
 
-    let vNameImpl = AppE (VarE 'vDomain) (AppTypeE (VarE 'knownDomain) (ConT name'))
-        kpImpl = mkTySynInstD ''DomainPeriod [ConT name'] kpType
-        keImpl = mkTySynInstD ''DomainActiveEdge [ConT name'] keType
-        krImpl = mkTySynInstD ''DomainResetKind [ConT name'] krType
-        kiImpl = mkTySynInstD ''DomainInitBehavior [ConT name'] kiType
-        koImpl = mkTySynInstD ''DomainResetPolarity [ConT name'] koType
-        vName' = mkName ('v':name)
+    let vNameImpl = AppE (VarE 'vDomain) (AppTypeE (VarE 'knownDomain) (ConT name))
+        kpImpl = mkTySynInstD ''DomainPeriod         [ConT name] kpType
+        keImpl = mkTySynInstD ''DomainActiveEdge     [ConT name] keType
+        krImpl = mkTySynInstD ''DomainResetKind      [ConT name] krType
+        kiImpl = mkTySynInstD ''DomainInitBehavior   [ConT name] kiType
+        koImpl = mkTySynInstD ''DomainResetPolarity  [ConT name] koType
+        vname = mkName ('v' : cfg.vName)
 
-    tySynExists <- isJust <$> lookupTypeName name
-    vHelperExists <- isJust <$> lookupValueName ('v':name)
+    tySynExists <- isJust <$> lookupTypeName cfg.vName
+    vHelperExists <- isJust <$> lookupValueName ('v' : cfg.vName)
 
     pure $ concat
       [
         [ -- Type declaration (ex: data System :: Domain)
-          DataD [] name' [] (Just (ConT ''Domain)) [] []
+          DataD [] name [] (Just (ConT ''Domain)) [] []
         | not tySynExists
         ]
 
       , concat
         [ -- vDomain helper (ex: vSystem = vDomain (knownDomain @System))
-          [ SigD vName' (ConT ''VDomainConfiguration)
-          , FunD vName' [Clause [] (NormalB vNameImpl) []]
+          [ SigD vname (ConT ''VDomainConfiguration)
+          , FunD vname [Clause [] (NormalB vNameImpl) []]
           ]
         | not vHelperExists
         ]
       , [ -- KnownDomain instance (ex: instance KnownDomain "System" where ...)
-          InstanceD Nothing [] kdType [kpImpl, keImpl, krImpl, kiImpl, koImpl]
+          InstanceD Nothing [] kdType
+            [kpImpl, keImpl, krImpl, kiImpl, koImpl]
         ]
       ]
 
   else
-    error ("Domain names should be a valid Haskell type name, not: " ++ name)
+    error $ "Domain names should be a valid Haskell type name, not: "
+         <> cfg.vName
  where
-  name' = mkName name
-  nameT   = pure (ConT name')
-  periodT = pure (LitT (NumTyLit (toInteger period)))
+  name = mkName cfg.vName
+  nameT = pure $ ConT name
+  periodT = pure $ LitT $ NumTyLit $ toInteger cfg.vPeriod
+  edgeT = pure $ case cfg.vActiveEdge of
+    Rising -> PromotedT 'Rising
+    Falling -> PromotedT 'Falling
 
-  edgeT =
-    pure $
-    case edge of
-      Rising -> PromotedT 'Rising
-      Falling -> PromotedT 'Falling
+  resetKindT = pure $ case cfg.vResetKind of
+    Asynchronous -> PromotedT 'Asynchronous
+    Synchronous -> PromotedT 'Synchronous
 
-  resetKindT =
-    pure $
-    case reset of
-      Asynchronous -> PromotedT 'Asynchronous
-      Synchronous -> PromotedT 'Synchronous
+  initT = pure $ case cfg.vInitBehavior of
+    Unknown -> PromotedT 'Unknown
+    Defined -> PromotedT 'Defined
 
-  initT =
-    pure $
-    case init_ of
-      Unknown -> PromotedT 'Unknown
-      Defined -> PromotedT 'Defined
-
-  polarityT =
-    pure $
-    case polarity of
-      ActiveHigh -> PromotedT 'ActiveHigh
-      ActiveLow -> PromotedT 'ActiveLow
-
+  polarityT = pure $ case cfg.vResetPolarity of
+    ActiveHigh -> PromotedT 'ActiveHigh
+    ActiveLow -> PromotedT 'ActiveLow
 
 type Domain = Type
 
@@ -1256,10 +1243,8 @@ resetPolarityProxy
    . (KnownDomain dom, DomainResetPolarity dom ~ polarity)
   => proxy dom
   -> SResetPolarity polarity
-resetPolarityProxy _proxy =
-  case knownDomain @dom of
-    SDomainConfiguration _period _edge _sync _init polarity ->
-      polarity
+resetPolarityProxy _proxy = case knownDomain @dom of
+  cfg@SDomainConfiguration{} -> cfg.sResetPolarity
 
 -- | Convert a reset to an active high reset. Has no effect if reset is already
 -- an active high reset. Is unsafe because it can introduce:
@@ -1547,12 +1532,12 @@ delay# (Clock _) (fromEnable -> en) powerUpVal0 =
     go powerUpVal1 en
   where
     powerUpVal1 :: a
-    powerUpVal1 =
-      case knownDomainByName (Proxy @dom) of
-        SDomainConfiguration _period _edge _sync SDefined _polarity ->
-          powerUpVal0
-        SDomainConfiguration _period _edge _sync SUnknown _polarity ->
-          deepErrorX ("First value of `delay` unknown on domain " ++ show (typeRep @dom))
+    powerUpVal1 = case knownDomain @dom of
+      cfg@SDomainConfiguration{} -> case cfg.sInitBehavior of
+        SDefined -> powerUpVal0
+        SUnknown -> deepErrorX
+                  $ "First value of `delay` unknown on domain "
+                 <> show (typeRep @dom)
 
     go o (e :- es) as@(~(x :- xs)) =
       let o' = if e then x else o
@@ -1586,11 +1571,10 @@ register#
   -> Signal dom a
   -> Signal dom a
 register# clk@(Clock _) rst ena powerUpVal resetVal =
-  case knownDomainByName (Proxy @dom) of
-    SDomainConfiguration _period _edge SSynchronous _init _polarity ->
-      syncRegister# clk rst ena powerUpVal resetVal
-    SDomainConfiguration _period _edge SAsynchronous _init _polarity ->
-      asyncRegister# clk rst ena powerUpVal resetVal
+  case knownDomain @dom of
+    cfg@SDomainConfiguration{} -> case cfg.sResetKind of
+      SSynchronous -> syncRegister# clk rst ena powerUpVal resetVal
+      SAsynchronous -> asyncRegister# clk rst ena powerUpVal resetVal
 {-# OPAQUE register# #-}
 {-# ANN register# hasBlackBox #-}
 
@@ -1605,10 +1589,12 @@ registerPowerup#
   -> a
   -> a
 registerPowerup# (Clock _) a =
-  case knownDomainByName (Proxy @dom) of
-    SDomainConfiguration _period _edge _sync SDefined _polarity -> a
-    SDomainConfiguration _period _edge _sync SUnknown _polarity ->
-      deepErrorX ("First value of register undefined on domain " ++ show (typeRep @dom))
+  case knownDomain @dom of
+    cfg@SDomainConfiguration{} -> case cfg.sInitBehavior of
+      SDefined -> a
+      SUnknown -> deepErrorX
+                $ "First value of register undefined on domain "
+               <> show (typeRep @dom)
 
 -- | Version of 'register#' that simulates a register on an asynchronous
 -- domain. Is synthesizable.
