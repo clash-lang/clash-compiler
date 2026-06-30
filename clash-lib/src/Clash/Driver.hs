@@ -137,6 +137,7 @@ import qualified Clash.Primitives.Verification    as P
 import qualified Clash.Primitives.Xilinx.ClockGen as P
 import           Clash.Primitives.Types
 import           Clash.Signal.Internal
+import           Clash.Rewrite.Types              (RewriteState(..))
 import           Clash.Unique                     (Unique, getUnique, fromGhcUnique)
 import           Clash.Util
   (ClashException(..), reportTimeDiff,
@@ -369,7 +370,6 @@ generateHDL env design hdlState typeTrans peEval eval mainTopEntity startTime = 
     -> TopEntityT
     -> IO ()
   go compNames seenV edamFilesV ioLockV deps topEntityMap (TopEntityT topEntity annM isTb) = do
-  let domainConfs = envDomains env
   let bindingsMap = designBindings design
   let primMap = envPrimitives env
   let topEntities0 = designEntities design
@@ -388,13 +388,12 @@ generateHDL env design hdlState typeTrans peEval eval mainTopEntity startTime = 
   let topNm = lookupVarEnv' compNames topEntity
       (modNameS, fmap Data.Text.pack -> prefixM) = prefixModuleName (hdlKind (undefined :: backend)) (opt_componentPrefix opts) annM modName1
       modNameT  = Data.Text.pack modNameS
-      hdlState' = setDomainConfigurations domainConfs
-                $ setModName modNameT
+      hdlState0 = setModName modNameT
                 $ setTopName topNm
                 $ fromMaybe (initBackend @backend opts) hdlState
-      hdlDir    = fromMaybe (Clash.Backend.name hdlState') (opt_hdlDir opts) </> topEntityS
+      hdlDir    = fromMaybe (Clash.Backend.name hdlState0) (opt_hdlDir opts) </> topEntityS
       manPath   = hdlDir </> manifestFilename
-      ite       = ifThenElseExpr hdlState'
+      ite       = ifThenElseExpr hdlState0
       topNmT    = Id.toText topNm
 
   -- Get manifest file if cache is not stale and caching is enabled. This is used
@@ -457,8 +456,9 @@ generateHDL env design hdlState typeTrans peEval eval mainTopEntity startTime = 
 
       -- 3. Normalize topEntity
       supplyN <- Supply.newSupply
-      transformedBindings <- normalizeEntity env bindingsMap typeTrans peEval
-                               eval topEntityNames supplyN topEntity
+      (transformedBindings, domains) <-
+        normalizeEntity env bindingsMap typeTrans peEval
+                        eval topEntityNames supplyN topEntity
 
       normTime <- transformedBindings `deepseq` Clock.getCurrentTime
       let prepNormDiff = reportTimeDiff normTime prevTime
@@ -466,12 +466,14 @@ generateHDL env design hdlState typeTrans peEval eval mainTopEntity startTime = 
       withMVar ioLockV . const $
         putStrLn ("Clash: Normalization took " ++ prepNormDiff)
 
+      let hdlState1 = setDomainConfigurations domains hdlState0
+
       -- 4. Generate netlist for topEntity
       (topComponent, netlist) <- modifyMVar seenV $ \seen -> do
         (topComponent, netlist, seen') <-
           -- TODO My word, this has far too many arguments.
           genNetlist env peEval isTb bindingsMap transformedBindings topEntityMap compNames
-            typeTrans ite (SomeBackend hdlState') seen hdlDir prefixM topEntity
+            typeTrans ite (SomeBackend hdlState1) seen hdlDir prefixM topEntity
 
         pure (seen', (topComponent, netlist))
 
@@ -483,7 +485,7 @@ generateHDL env design hdlState typeTrans peEval eval mainTopEntity startTime = 
 
       -- 5. Generate topEntity wrapper
       (hdlDocs, dfiles, mfiles) <- withMVar seenV $ \seen ->
-        pure $! createHDL hdlState' opts modNameT seen netlist domainConfs topComponent topNmT
+        pure $! createHDL hdlState1 opts modNameT seen netlist domains topComponent topNmT
 
       -- TODO: Data files should go into their own directory
       -- FIXME: Files can silently overwrite each other
@@ -512,7 +514,7 @@ generateHDL env design hdlState typeTrans peEval eval mainTopEntity startTime = 
 
         manifest =
           mkManifest
-            hdlState' domainConfs opts topComponent components depIds
+            hdlState1 domains opts topComponent components depIds
             filesAndDigests1 topHashWithSubHashes
       writeManifest manPath manifest
 
@@ -1174,13 +1176,14 @@ normalizeEntity
   -- ^ Unique supply
   -> Id
   -- ^ root of the hierarchy
-  -> IO BindingMap
+  -> IO (BindingMap, DomainMap)
 normalizeEntity env bindingsMap typeTrans peEval eval topEntities supply tm = transformedBindings
   where
     doNorm = do norm <- normalize [tm]
                 let normChecked = checkNonRecursive norm
                 cleaned <- cleanupGraph tm normChecked
-                return cleaned
+                doms <- State.gets _domains
+                return (cleaned, doms <> envDomains env)
     transformedBindings = runNormalization env supply bindingsMap
                             typeTrans peEval eval emptyVarEnv
                             topEntities doNorm

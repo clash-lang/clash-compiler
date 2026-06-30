@@ -87,8 +87,9 @@ import           Text.Printf
 import           Text.Read                       (readEither)
 import           Text.Trifecta.Result            hiding (Err)
 
+import           Clash.Driver.Types            (DomainMap)
 import           Clash.Backend
-  (Backend (..), DomainMap, Usage (..), AggressiveXOptBB(..), RenderEnums(..))
+  (Backend (..), Usage (..), AggressiveXOptBB(..), RenderEnums(..))
 import           Clash.Netlist.BlackBox.Parser
 import           Clash.Netlist.BlackBox.Types
 import           Clash.Netlist.Types

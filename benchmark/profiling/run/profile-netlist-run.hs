@@ -54,7 +54,7 @@ benchFile idirs src = do
 
       topEntityS = Text.unpack (nameOcc (varName topEntity))
       modName    = takeWhile (/= '.') topEntityS
-      hdlState'  = setModName (Text.pack modName) (initBackend @VHDLState (envOpts env))
+      hdlState'  = setDomainConfigurations domains $ setModName (Text.pack modName) (initBackend @VHDLState (envOpts env))
       (compNames, seen) = genTopNames (envOpts env) hdl topEntities
       topEntityMap = mkVarEnv (zip (map topId topEntities) topEntities)
       prefixM    = Nothing

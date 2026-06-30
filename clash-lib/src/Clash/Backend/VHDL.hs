@@ -68,7 +68,7 @@ import           Clash.Annotations.BitRepresentation.Util
 import           Clash.Annotations.SynthesisAttributes (Attr(..))
 import           Clash.Backend
 import           Clash.Debug                          (traceIf)
-import           Clash.Driver.Types                   (ClashOpts(..))
+import           Clash.Driver.Types                   (ClashOpts(..), DomainMap)
 import           Clash.Explicit.BlockRam.Internal     (unpackNats)
 import           Clash.Netlist.BlackBox.Types         (HdlSyn (..))
 import           Clash.Netlist.BlackBox.Util
@@ -155,7 +155,7 @@ instance Backend VHDLState where
     , _enumNameCache=mempty
     , _aggressiveXOptBB_=coerce (opt_aggressiveXOptBB opts)
     , _renderEnums_=coerce (opt_renderEnums opts)
-    , _domainConfigurations_=emptyDomainMap
+    , _domainConfigurations_=mempty
     , _usages=mempty
     }
   hdlKind         = const VHDL
