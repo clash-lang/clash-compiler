@@ -83,7 +83,7 @@ runToNetlistStage target f src = do
 
   (transformedBindings, domains) <-
     normalizeEntity env (designBindings design)
-      (ghcTypeToHWType (opt_intWidth opts))
+      (ghcTypeToHWType (envDomainTCUs env) (opt_intWidth opts))
       ghcEvaluator
       evaluator
       teNames supplyN te
@@ -98,7 +98,7 @@ runToNetlistStage target f src = do
 
   netlistFrom (env, doms, unnormalized, bm, tes, compNames, te, seen) =
     genNetlist env ghcEvaluator False unnormalized bm tes compNames
-      (ghcTypeToHWType (opt_intWidth opts))
+      (ghcTypeToHWType (envDomainTCUs env) (opt_intWidth opts))
       ite (SomeBackend hdlSt) seen hdlDir Nothing te
    where
     teS     = Text.unpack . nameOcc $ varName te

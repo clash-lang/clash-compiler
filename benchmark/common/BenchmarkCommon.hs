@@ -62,7 +62,7 @@ runNormalisationStage idirs src = do
     topEntity:_ -> do
       (transformedBindings, domains) <-
             normalizeEntity env (designBindings design)
-              (ghcTypeToHWType (opt_intWidth (opts idirs)))
+              (ghcTypeToHWType (envDomainTCUs env) (opt_intWidth (opts idirs)))
               ghcEvaluator
               evaluator
               topEntityNames supplyN topEntity
