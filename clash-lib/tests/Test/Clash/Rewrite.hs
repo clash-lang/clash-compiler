@@ -719,6 +719,7 @@ showPprU = showPpr' PrettyOptions
   , displayTypes = False
   , displayQualifiers = False
   , displayTicks = False
+  , useStableNames = False
   }
 
 -- | Assert that two terms, or two types, are alpha equivalent: 'Eq' on
