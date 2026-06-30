@@ -62,6 +62,7 @@ import           Clash.Driver.Bool              (OverridingBool(..))
 import           Clash.Netlist.BlackBox.Types   (HdlSyn (..))
 import {-# SOURCE #-} Clash.Netlist.Types       (PreserveCase(..), TopEntityT)
 import           Clash.Primitives.Types         (CompiledPrimMap)
+import           Clash.Unique                   (Unique)
 import           Clash.Warning                  (WarningOpts, defWarningOpts)
 
 data ClashEnv = ClashEnv
@@ -70,8 +71,16 @@ data ClashEnv = ClashEnv
   , envTupleTyCons :: IntMap TyConName
   , envPrimitives  :: CompiledPrimMap
   , envCustomReprs :: CustomReprs
-  , envDomains     :: DomainMap
+  , envDomainTCUs  :: Maybe KnownDomainTyConUniques
   } deriving (Generic, NFData)
+
+data KnownDomainTyConUniques = KnownDomainTyConUniques
+  { domainPeriodTCU         :: Unique
+  , domainActiveEdgeTCU     :: Unique
+  , domainResetKindTCU      :: Unique
+  , domainInitBehaviorTCU   :: Unique
+  , domainResetPolarityTCU  :: Unique
+  } deriving (Generic, NFData, Binary)
 
 data ClashDesign = ClashDesign
   { designEntities :: [TopEntityT]

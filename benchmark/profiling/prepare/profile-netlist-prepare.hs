@@ -34,6 +34,7 @@ prepareFile idirs fIn = do
                , envTyConMap clashEnv
                , envCustomReprs clashEnv
                , top
+               , envDomainTCUs clashEnv
                , domains
                )
 

@@ -1183,7 +1183,7 @@ normalizeEntity env bindingsMap typeTrans peEval eval topEntities supply tm = tr
                 let normChecked = checkNonRecursive norm
                 cleaned <- cleanupGraph tm normChecked
                 doms <- State.gets _domains
-                return (cleaned, doms <> envDomains env)
+                return (cleaned, doms)
     transformedBindings = runNormalization env supply bindingsMap
                             typeTrans peEval eval emptyVarEnv
                             topEntities doNorm
