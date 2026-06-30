@@ -52,6 +52,7 @@ import qualified Data.Map as Map
 import Data.Maybe                           (mapMaybe)
 import Data.Monoid                          (Ap(..))
 import qualified Data.Set                   as Set
+import qualified Data.Text as Text
 import Data.Text                            (Text)
 
 #if __GLASGOW_HASKELL__ <= 910
@@ -80,8 +81,7 @@ import Clash.Driver.Types
 import Clash.Driver.Warning                 (CanWarn)
 import Clash.Netlist.BlackBox.Types         (BlackBoxTemplate)
 import Clash.Primitives.Types               (CompiledPrimMap)
-import Clash.Signal.Internal
-  (ResetPolarity, ActiveEdge, ResetKind, InitBehavior)
+import Clash.Signal.Internal                (ActiveEdge, VDomainConfiguration(..))
 import Clash.Unique                         (Unique)
 
 import Clash.Annotations.BitRepresentation.Internal
@@ -485,8 +485,8 @@ data HWType
   -- info, see: Clash.Annotations.BitRepresentations.
   | Annotated [Attr Text] !HWType
   -- ^ Annotated with HDL attributes
-  | KnownDomain !DomainName !Integer !ActiveEdge !ResetKind !InitBehavior !ResetPolarity
-  -- ^ Domain name, period, active edge, reset kind, initial value behavior
+  | KnownDomain !VDomainConfiguration
+  -- ^ Known Domain Configuration
   | FileType
   -- ^ File type for simulation-level I/O
   deriving (Eq, Ord, Show, Generic, NFData, Hashable)
@@ -504,7 +504,7 @@ hwTypeDomain = \case
   ClockN dom -> Just dom
   Reset dom -> Just dom
   Enable dom -> Just dom
-  KnownDomain dom _ _ _ _ _ -> Just dom
+  KnownDomain dom -> Just (Text.pack (vName dom))
   _ -> Nothing
 
 -- | Extract hardware attributes from Annotated. Returns an empty list if

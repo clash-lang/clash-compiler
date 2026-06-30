@@ -56,7 +56,8 @@ import Clash.Util                       (curLoc)
 
 import Clash.Annotations.BitRepresentation.Internal
   (CustomReprs)
-import Clash.Signal.Internal (KnownDomain)
+import Clash.Signal.Internal
+  (KnownDomain, VDomainConfiguration(..))
 
 ghcTypeToHWType
   :: Int
@@ -191,7 +192,7 @@ ghcTypeToHWType iw = go
                      rstKind1  <- domResetKind m rstKind0
                      init1     <- domInitBehavior m init0
                      polarity1 <- domResetPolarity m polarity0
-                     let kd = KnownDomain (pack tag1) period1 edge1 rstKind1 init1 polarity1
+                     let kd = KnownDomain (VDomainConfiguration tag1 period1 edge1 rstKind1 init1 polarity1)
                      returnN (Void (Just kd))
                    _ -> ExceptT (MaybeT (pure Nothing))
                  _ -> ExceptT (MaybeT (pure Nothing))
@@ -343,10 +344,12 @@ domTag m (coreView1 m -> Just ty) = domTag m ty
 domTag _ (LitTy (SymTy tag)) = pure tag
 domTag _ ty = throwE $ "Internal error. Cannot translate domain tag:\n" ++ showPpr ty
 
-domPeriod :: Monad m => TyConMap -> Type -> ExceptT String (MaybeT m) Integer
+domPeriod :: Monad m => TyConMap -> Type -> ExceptT String (MaybeT m) Natural
 domPeriod m (coreView1 m -> Just ty) = domPeriod m ty
-domPeriod _ (LitTy (NumTy period)) = pure period
-domPeriod _ ty = throwE $ "Internal error. Cannot translate domain period:\n" ++ showPpr ty
+domPeriod _ (LitTy (NumTy period)) = pure $ fromInteger period
+domPeriod _ ty = throwE
+  $ "Internal error. Cannot translate domain period:\n"
+ ++ showPpr ty
 
 fromType
   :: Monad m

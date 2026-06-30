@@ -641,7 +641,7 @@ data VDomainConfiguration
   , vResetPolarity :: ResetPolarity
   -- ^ Corresponds to '_resetPolarity' on 'DomainConfiguration'
   }
-  deriving (Eq, Generic, NFData, Show, Read, Binary)
+  deriving (Eq, Ord, Generic, NFData, Show, Read, Binary, Hashable)
 
 -- | Convert 'SDomainConfiguration' to 'VDomainConfiguration'. Should be used in combination with
 -- 'createDomain' only.

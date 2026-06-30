@@ -594,8 +594,8 @@ renderElem b (SigD e m) = do
 renderElem b (Period n) = do
   let (_, ty, _) = bbInputs b !! n
   case stripVoid ty of
-    KnownDomain _ period _ _ _ _ ->
-      return $ const $ Text.pack $ show period
+    KnownDomain dom ->
+      return $ const $ Text.pack $ show (vPeriod dom)
     _ ->
       error $ $(curLoc) ++ "Period: Expected `KnownDomain` or `KnownConfiguration`, not: " ++ show ty
 
@@ -609,8 +609,8 @@ renderElem _ LongestPeriod = do
 renderElem b (Tag n) = do
   let (_, ty, _) = bbInputs b !! n
   case stripVoid ty of
-    KnownDomain dom _ _ _ _ _ ->
-      return (const (Text.pack (Data.Text.unpack dom)))
+    KnownDomain dom ->
+      return (const (Text.pack (vName dom)))
     Clock dom ->
       return (const (Text.pack (Data.Text.unpack dom)))
     ClockN dom ->
@@ -779,8 +779,7 @@ generalGetDomainConf
   => (m DomainMap) -- ^ a way to get the `DomainMap`
   -> HWType -> m VDomainConfiguration
 generalGetDomainConf getDomainMap ty = case (snd . stripAttributes . stripVoid) ty of
-  KnownDomain dom period activeEdge resetKind initBehavior resetPolarity ->
-    pure $ VDomainConfiguration (Data.Text.unpack dom) (fromIntegral period) activeEdge resetKind initBehavior resetPolarity
+  KnownDomain dom -> pure dom
 
   Clock dom -> go dom
   ClockN dom -> go dom
