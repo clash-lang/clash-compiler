@@ -1073,7 +1073,7 @@ idToPort var = do
     else return (Just (Id.unsafeFromCoreId var, hwTy))
 
 setRepName :: Text -> Name a -> Name a
-setRepName s (Name sort' _ i loc) = Name sort' s i loc
+setRepName s name = name { nameOcc = s }
 
 -- | Make a set of IDs unique; also returns a substitution from old ID to new
 -- updated unique ID.
