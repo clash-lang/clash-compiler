@@ -48,7 +48,7 @@ import Clash.Core.Util                  (tyNatSize, substArgTys)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Netlist.Util               (coreTypeToHWType, stripFiltered)
 import Clash.Netlist.Types
-  (HWType(..), HWMap, FilteredHWType(..), PortDirection (..))
+  (HWType(..), TTState, FilteredHWType(..), PortDirection (..))
 import Clash.Signal.Internal
   (ResetPolarity(..), ActiveEdge(..), ResetKind(..)
   ,InitBehavior(..))
@@ -68,13 +68,13 @@ ghcTypeToHWType
   -- ^ Type constructor map
   -> Type
   -- ^ Type to convert to HWType
-  -> State HWMap (Maybe (Either String FilteredHWType))
+  -> State TTState (Maybe (Either String FilteredHWType))
 ghcTypeToHWType iw = go
   where
     -- returnN :: HWType ->
     returnN t = return (FilteredHWType t [])
 
-    go :: CustomReprs -> TyConMap -> Type -> State HWMap (Maybe (Either String FilteredHWType))
+    go :: CustomReprs -> TyConMap -> Type -> State TTState (Maybe (Either String FilteredHWType))
     go reprs m (AnnType attrs typ) = fmap Just . runExceptT $ do
       FilteredHWType typ' areVoids <- ExceptT $ coreTypeToHWType go reprs m typ
       return (FilteredHWType (Annotated attrs typ') areVoids)

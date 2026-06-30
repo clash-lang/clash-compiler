@@ -76,7 +76,7 @@ import Clash.Core.Var                       (Id)
 import Clash.Core.TyCon                     (TyConMap)
 import Clash.Core.VarEnv                    (VarEnv)
 import Clash.Driver.Types
-  (BindingMap, ClashEnv(..), ClashOpts(..), HasClashOpts(..))
+  (BindingMap, ClashEnv(..), ClashOpts(..), DomainMap, HasClashOpts(..))
 import Clash.Driver.Warning                 (CanWarn)
 import Clash.Netlist.BlackBox.Types         (BlackBoxTemplate)
 import Clash.Primitives.Types               (CompiledPrimMap)
@@ -131,6 +131,7 @@ newtype NetlistMonad a =
                     Strict.MonadState NetlistState, Strict.MonadIO, MonadFail)
 
 type HWMap = Map Type (Either String FilteredHWType)
+type TTState = (HWMap, DomainMap)
 
 -- | See 'is_freshCache'
 type FreshCache = HashMap Text (IntMap Word)
@@ -309,7 +310,7 @@ data NetlistState
   -- ^ Cached components. Is an insertion ordered map to preserve a topologically
   -- sorted component list for the manifest file.
   , _typeTranslator :: CustomReprs -> TyConMap -> Type
-                    -> Strict.State HWMap (Maybe (Either String FilteredHWType))
+                    -> Strict.State TTState (Maybe (Either String FilteredHWType))
   -- ^ Hardcoded Type -> HWType translator
   , _curCompNm      :: !(Identifier,SrcSpan)
   , _seenIds        :: IdentifierSet
