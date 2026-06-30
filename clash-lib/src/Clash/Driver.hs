@@ -136,7 +136,6 @@ import qualified Clash.Primitives.Magic           as P
 import qualified Clash.Primitives.Verification    as P
 import qualified Clash.Primitives.Xilinx.ClockGen as P
 import           Clash.Primitives.Types
-import           Clash.Signal.Internal
 import           Clash.Rewrite.Types              (RewriteState(..))
 import           Clash.Unique                     (Unique, getUnique, fromGhcUnique)
 import           Clash.Util
@@ -485,7 +484,7 @@ generateHDL env design hdlState typeTrans peEval eval mainTopEntity startTime = 
 
       -- 5. Generate topEntity wrapper
       (hdlDocs, dfiles, mfiles) <- withMVar seenV $ \seen ->
-        pure $! createHDL hdlState1 opts modNameT seen netlist domains topComponent topNmT
+        pure $! createHDL hdlState1 opts modNameT seen netlist topComponent topNmT
 
       -- TODO: Data files should go into their own directory
       -- FIXME: Files can silently overwrite each other
@@ -512,10 +511,8 @@ generateHDL env design hdlState typeTrans peEval eval mainTopEntity startTime = 
         depBindings = mapMaybe (flip lookupVarEnvDirectly bindingsMap) depUniques
         depIds = map bindingId depBindings
 
-        manifest =
-          mkManifest
-            hdlState1 domains opts topComponent components depIds
-            filesAndDigests1 topHashWithSubHashes
+        manifest = mkManifest hdlState1 domains opts topComponent components depIds
+                              filesAndDigests1 topHashWithSubHashes
       writeManifest manPath manifest
 
       topTime <- hdlDocs `seq` Clock.getCurrentTime
@@ -924,8 +921,6 @@ createHDL
   -- ^ Component names
   -> ComponentMap
   -- ^ List of components
-  -> HashMap Data.Text.Text VDomainConfiguration
-  -- ^ Known domains to configurations
   -> Component
   -- ^ Top component
   -> IdentifierText
@@ -933,7 +928,7 @@ createHDL
   -> ([(String,Doc)],[(String,FilePath)],[(String,String)])
   -- ^ The pretty-printed HDL documents
   -- + The data files that need to be copied
-createHDL backend opts modName seen components domainConfs top topName = flip evalState backend $ getAp $ do
+createHDL backend opts modName seen components top topName = flip evalState backend $ getAp $ do
   let componentsL = map snd (OMap.assocs components)
   (hdlNmDocs0,incs) <-
     fmap unzip $
@@ -949,19 +944,12 @@ createHDL backend opts modName seen components domainConfs top topName = flip ev
     hdlNmDocs1 = map (first (<.> Clash.Backend.extension backend)) hdlNmDocs0
     topFiles = concat incs ++ typesPkg1 ++ hdlNmDocs1
 
-    topClks = findClocks top
-    sdcInfo = fmap findDomainConfig <$> topClks
+    sdcInfo = findClocks top
     sdcFile = Data.Text.unpack topName <.> "sdc"
     sdcDoc  = (sdcFile, pprSDC (SdcInfo sdcInfo))
     sdc = if null sdcInfo then Nothing else Just sdcDoc
 
   return (maybeToList sdc <> topFiles, dataFiles, memFiles)
- where
-  findDomainConfig dom =
-    HashMap.lookupDefault
-      (error $ $(curLoc) ++ "Unknown synthesis domain: " ++ show dom)
-      dom
-      domainConfs
 
 writeEdam ::
   FilePath ->

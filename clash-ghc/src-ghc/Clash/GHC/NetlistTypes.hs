@@ -20,7 +20,7 @@ where
 
 import Data.Coerce                      (coerce)
 import Data.Functor.Identity            (Identity (..))
-import Data.HashMap.Strict              (insert)
+import Data.Map                         (insert)
 import Data.Text                        (pack)
 import Data.Text.Extra                  (showt)
 import Control.Arrow                    (second)
@@ -203,19 +203,19 @@ ghcTypeToHWType mkdtcus iw = go
 
          | occ == "Clash.Signal.Internal.Clock"
          , [dom] <- args
-         -> domCfg mkdtcus m dom (Clock . pack . vName)
+         -> domCfg mkdtcus m dom Clock
 
          | occ == "Clash.Signal.Internal.ClockN"
          , [dom] <- args
-         -> domCfg mkdtcus m dom (ClockN . pack . vName)
+         -> domCfg mkdtcus m dom ClockN
 
          | occ == "Clash.Signal.Internal.Reset"
          , [dom] <- args
-         -> domCfg mkdtcus m dom (Reset . pack . vName)
+         -> domCfg mkdtcus m dom Reset
 
          | occ == "Clash.Signal.Internal.Enable"
          , [dom] <- args
-         -> domCfg mkdtcus m dom (Enable . pack . vName)
+         -> domCfg mkdtcus m dom Enable
 
          | occ == "Clash.Sized.Internal.BitVector.Bit" -> returnN Bit
 
@@ -393,7 +393,7 @@ domCfg mkdTCUs m dom c
        vResetPolarity <- domResetPolarity m polarityTy
        let vPeriod = period
            conf = VDomainConfiguration{..}
-       modify $ second $ insert (pack vName) conf
+       modify $ second $ insert dom conf
        return $ FilteredHWType (c conf) []
   | otherwise = ExceptT $ MaybeT $ pure Nothing
  where

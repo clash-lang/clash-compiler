@@ -52,7 +52,6 @@ import qualified Data.Map as Map
 import Data.Maybe                           (mapMaybe)
 import Data.Monoid                          (Ap(..))
 import qualified Data.Set                   as Set
-import qualified Data.Text as Text
 import Data.Text                            (Text)
 
 #if __GLASGOW_HASKELL__ <= 910
@@ -407,7 +406,7 @@ isBiDirectional = go . snd
 --
 -- This will not consider @ClockN@ to be a clock argument, which means only the
 -- positive phase of a differential pair will be added to @sdcClock@.
-findClocks :: Component -> [(Text, Text)]
+findClocks :: Component -> [(Text, VDomainConfiguration)]
 findClocks (Component _ is _ _) =
   mapMaybe isClock is
  where
@@ -426,8 +425,6 @@ type IsVoid = Bool
 data FilteredHWType =
   FilteredHWType HWType [[(IsVoid, FilteredHWType)]]
     deriving (Eq, Show)
-
-type DomainName = Text
 
 -- | Representable hardware types
 data HWType
@@ -464,14 +461,14 @@ data HWType
   -- populated when using records.
   | SP !Text [(Text, [HWType])]
   -- ^ Sum-of-Product type: Name and Constructor names + field types
-  | Clock !DomainName
-  -- ^ Clock type corresponding to domain /DomainName/
-  | ClockN !DomainName
-  -- ^ ClockN type corresponding to domain /DomainName/
-  | Reset !DomainName
-  -- ^ Reset type corresponding to domain /DomainName/
-  | Enable !DomainName
-  -- ^ Enable type corresponding to domain /DomainName/
+  | Clock !VDomainConfiguration
+  -- ^ Clock type corresponding to the attached domain configuration
+  | ClockN !VDomainConfiguration
+  -- ^ ClockN type corresponding to the attached domain configuration
+  | Reset !VDomainConfiguration
+  -- ^ Reset type corresponding to the attached domain configuration
+  | Enable !VDomainConfiguration
+  -- ^ Enable type corresponding to the attached domain configuration
   | BiDirectional !PortDirection !HWType
   -- ^ Tagging type indicating a bidirectional (inout) port
   | CustomSP !Text !DataRepr' !Size [(ConstrRepr', Text, [HWType])]
@@ -498,13 +495,13 @@ annotated :: [Attr Text] -> HWType -> HWType
 annotated [] t = t
 annotated attrs t = Annotated attrs t
 
-hwTypeDomain :: HWType -> Maybe DomainName
+hwTypeDomain :: HWType -> Maybe VDomainConfiguration
 hwTypeDomain = \case
   Clock dom -> Just dom
   ClockN dom -> Just dom
   Reset dom -> Just dom
   Enable dom -> Just dom
-  KnownDomain dom -> Just (Text.pack (vName dom))
+  KnownDomain dom -> Just dom
   _ -> Nothing
 
 -- | Extract hardware attributes from Annotated. Returns an empty list if
