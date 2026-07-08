@@ -48,6 +48,10 @@ module Clash.Signal.Internal
   , Domain
   , ClockDomain
   , sameDomain
+  , switchDomain
+  , switchClockDomain
+  , switchResetDomain
+  , switchEnableDomain
   , KnownDomain
   , ClockDomainOf
   , SameClockDomain(..)
@@ -76,6 +80,8 @@ module Clash.Signal.Internal
   , SResetPolarity(..)
   , ClockDomainConfiguration(..)
   , SClockDomainConfiguration(..)
+  , SupportsSwitchingTo
+  , EligibleDomainSwitch
   -- ** Configuration type families
   , ClockDomainConfigurationPeriod
   , ClockDomainConfigurationActiveEdge
@@ -216,6 +222,7 @@ import GHC.Generics               (Generic)
 import GHC.Magic                  (noinline)
 import GHC.Stack                  (HasCallStack, withFrozenCallStack)
 import GHC.Types                  (Type)
+import GHC.TypeError              (Assert, TypeError, ErrorMessage(..))
 import GHC.TypeLits               (Div, KnownNat, Nat, type (<=), type (*), type (-))
 import GHC.TypeLits.Extra         (DivRU)
 import GHC.Records                (HasField(getField))
@@ -233,6 +240,7 @@ import CheckedLiterals.Class.Rational
 import System.IO.Unsafe           (unsafeInterleaveIO, unsafePerformIO)
 import Test.QuickCheck            (Arbitrary (..), CoArbitrary(..), Property,
                                    property)
+import Unsafe.Coerce              (unsafeCoerce)
 
 import Clash.Class.Num            (SaturatingNum(..))
 import Clash.CPP                  (fStrictMapSignal)
@@ -869,7 +877,8 @@ createDomain cfg@VClockDomainConfiguration{} =
 -- You can also give signals on the same clock different /logical/ domains.
 -- For example, you might want to pass public data into a private circuit
 -- while preventing private data from flowing back out. Both circuits can
--- use the same clock and reset settings.
+-- use the same clock and reset settings. This example uses the @DataKinds@
+-- and @TypeFamilies@ extensions.
 --
 -- > data Public
 -- > data Private
@@ -878,10 +887,27 @@ createDomain cfg@VClockDomainConfiguration{} =
 -- > type instance ClockDomainOf Private = System
 -- > instance KnownDomain Public
 -- > instance KnownDomain Private
+-- >
+-- > type instance SupportsSwitchingTo Public Private = 'True
+-- >
+-- > send :: Signal Public Bool -> Signal Private Bool
+-- > send = switchDomain
 --
--- For synthesis, declare each domain as a data type with no constructors.
--- It may take type parameters. 'ClockDomainOf' must select a physical clock
--- with a 'KnownClockDomain' instance. Each physical clock must select itself,
+-- 'switchDomain' leaves the samples unchanged and adds no hardware.
+-- 'SupportsSwitchingTo' permits the transfer in just one direction.
+-- It cannot authorize a transfer between different physical clocks.
+--
+-- A domain can also take type parameters. For example, you can label
+-- branches of a clock tree while keeping the same underlying clock.
+-- Here @Branch 1 System@ and @Branch 2 System@ both use 'System'.
+--
+-- > data Branch (n :: Nat) dom
+-- > type instance ClockDomainOf (Branch n dom) = ClockDomainOf dom
+-- > instance (KnownNat n, KnownDomain dom) => KnownDomain (Branch n dom)
+--
+-- For synthesis, declare domain markers as data types with no constructors.
+-- For each 'KnownDomain', 'ClockDomainOf' must select a physical clock with
+-- a 'KnownClockDomain' instance. Each physical clock must select itself,
 -- as in @type instance ClockDomainOf System = System@.
 type Domain = Type
 
@@ -898,6 +924,52 @@ sameDomain
   => Maybe (domA :~: domB)
 sameDomain = testEquality (typeRep @domA) (typeRep @domB)
 
+-- | Set @SupportsSwitchingTo src dst@ to @'True@ to allow 'switchDomain'
+-- from @src@ to @dst@. Permission for the reverse direction is independent.
+-- Both domains must share a physical clock. See 'Domain' for an example.
+type family (domA :: Domain) `SupportsSwitchingTo` (domB :: Domain) :: Bool
+
+-- | A switch from @domA@ to @domB@ requires a shared physical clock
+-- and permission from 'SupportsSwitchingTo'.
+type EligibleDomainSwitch domA domB =
+  ( KnownDomain domA, KnownDomain domB
+  , ClockDomainOf domA ~ ClockDomainOf domB
+  , Assert (domA `SupportsSwitchingTo` domB)
+      (TypeError (    Text "Forbidden domain switch:" :$$: Text "  "
+                 :<>: ShowType domA :<>: Text "  ⟶  " :<>: ShowType domB
+                 )
+      )
+  )
+
+-- | Pass a signal to another domain on the same physical clock without
+-- adding any hardware. 'SupportsSwitchingTo' must permit this direction.
+-- See 'Domain' for an example.
+switchDomain ::
+  EligibleDomainSwitch domA domB =>
+  Signal domA a -> Signal domB a
+-- The domain parameter has a nominal role to prevent unchecked conversions.
+-- It has no runtime representation in Signal, Clock, Reset or Enable. All
+-- four switches check the physical clock and the direction before coercing.
+switchDomain = unsafeCoerce
+
+-- | Pass a clock to another domain under the same conditions as 'switchDomain'.
+switchClockDomain ::
+  EligibleDomainSwitch domA domB =>
+  Clock domA -> Clock domB
+switchClockDomain = unsafeCoerce
+
+-- | Pass a reset to another domain under the same conditions as 'switchDomain'.
+switchResetDomain ::
+  EligibleDomainSwitch domA domB =>
+  Reset domA -> Reset domB
+switchResetDomain = unsafeCoerce
+
+-- | Pass an enable to another domain under the same conditions as 'switchDomain'.
+switchEnableDomain ::
+  EligibleDomainSwitch domA domB =>
+  Enable domA -> Enable domB
+switchEnableDomain = unsafeCoerce
+
 infixr 5 :-
 {- | Clash has synchronous 'Signal's in the form of:
 
@@ -913,14 +985,10 @@ The parameter /dom/ is a Haskell type of kind 'Domain'. 'ClockDomainOf' maps a
 'KnownDomain' to its physical clock. 'KnownClockConf' describes the clock period,
 active edge, reset behavior and initial values for memory elements in /dom/.
 
-* __NB__: \"Bad things\"™  happen when you actually use a clock period of @0@,
-so do __not__ do that!
-* __NB__: You should be judicious using a clock with period of @1@ as you can
-never create a clock that goes any faster!
-* __NB__: For the best compatibility make sure your period is divisible by 2,
-because some VHDL simulators don't support fractions of picoseconds.
-* __NB__: Whether 'System' has good defaults depends on your target platform.
-Check out 'IntelSystem' and 'XilinxSystem' too!
+Clock periods must be positive whole numbers of picoseconds. An even
+period gives a whole number of picoseconds per half-cycle, which some
+VHDL simulators require. Check whether 'System', 'IntelSystem' or
+'XilinxSystem' best matches your target.
 
 Signals have the <https://downloads.haskell.org/ghc/latest/docs/html/users_guide/exts/roles.html type role>
 

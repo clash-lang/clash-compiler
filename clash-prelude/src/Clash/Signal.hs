@@ -62,6 +62,10 @@ module Clash.Signal
   , Domain
   , ClockDomain
   , sameDomain
+  , switchDomain
+  , switchClockDomain
+  , switchResetDomain
+  , switchEnableDomain
   , KnownDomain
   , ClockDomainOf
   , clockDomainOfSelf
@@ -84,6 +88,8 @@ module Clash.Signal
   , SResetPolarity(..)
   , ClockDomainConfiguration(..)
   , SClockDomainConfiguration(..)
+  , SupportsSwitchingTo
+  , EligibleDomainSwitch
     -- *** Convenience types
     -- $conveniencetypes
 

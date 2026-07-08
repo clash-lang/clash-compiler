@@ -127,6 +127,12 @@ module Clash.Explicit.Signal
   , Domain
   , ClockDomain
   , sameDomain
+  , switchDomain
+  , switchClockDomain
+  , switchResetDomain
+  , switchEnableDomain
+  , SupportsSwitchingTo
+  , EligibleDomainSwitch
   , KnownDomain
   , ClockDomainOf
   , clockDomainOfSelf

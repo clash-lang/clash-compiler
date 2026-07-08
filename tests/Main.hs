@@ -1126,6 +1126,7 @@ runClashTest t3105Env = defaultMain
         , runTest "RegisterSR" def
         , runTest "RegisterAE" def
         , runTest "RegisterSE" def
+        , runTest "DomainSwitch" def
         , let _opts = def{ buildTargets=BuildSpecific [ "testBenchAsync"
                                                       , "testBenchSync"]}
           in runTest "ResetSynchronizer" _opts
