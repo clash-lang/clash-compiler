@@ -25,11 +25,12 @@ import GHC.Stack (HasCallStack)
 import Clash.Core.Name (nameOcc)
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
-  (Bind(..), LetBinding, Term(..), bindToList, collectArgs, collectTicks,
-   mkTicks, stripTicks)
+  (Bind(..), LetBinding, PrimInfo(..), Term(..), bindToList, collectArgs,
+   collectArgsTicks, collectTicks, mkTicks, stripTicks)
 import Clash.Core.TermInfo (isCast)
 import Clash.Core.Type (Type)
-import Clash.Core.Util (castEqType)
+import Clash.Core.Util (castEqType, undefinedPrims, undefinedXPrims)
+import qualified Clash.Normalize.Primitives as NP (undefined, undefinedX)
 import Clash.Core.Var (isGlobalId, varName)
 import Clash.Core.VarEnv (InScopeSet)
 import Clash.Normalize.Transformations.Specialize (specialize)
@@ -141,6 +142,13 @@ elimCastCastWorker _ctx node (collectTicks -> (Cast e tyA tyB, ticks)) tyB' tyC 
             ++ ": Found 2 nested casts whose types don't line up:\n"
             ++ showPpr node)
           Nothing)
+
+-- A cast of an undefined value is an undefined value at the target type.
+elimCastCastWorker _ctx _node (collectArgsTicks -> (Prim p, _, ticks)) _tyA tyB
+  | primName p `elem` undefinedXPrims
+  = changed (mkTicks (TyApp (Prim NP.undefinedX) tyB) ticks)
+  | primName p `elem` undefinedPrims
+  = changed (mkTicks (TyApp (Prim NP.undefined) tyB) ticks)
 
 elimCastCastWorker _ctx node e tyA tyB = do
   tcm <- Lens.view tcCache

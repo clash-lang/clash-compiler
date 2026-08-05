@@ -1072,6 +1072,7 @@ runClashTest t3105Env = defaultMain
         , runTest "BlockRamTest" def{hdlSim=[]}
         , runTest "Compression" def
         , runTest "DelayedReset" def
+        , runTest "MappedDelay" def
         , let _opts = def{ -- Vivado segfaults
                            hdlLoad=hdlLoad def \\ [Verilator, Vivado]
                          , hdlSim=hdlSim def \\ [Verilator, Vivado]

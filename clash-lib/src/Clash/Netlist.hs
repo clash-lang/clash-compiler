@@ -313,8 +313,11 @@ genComponentT compName0 componentExpr = do
       u <- Lens.use usages
       return (ComponentMeta wereVoids sp ids u, component)
 
+-- | Declare the net of a let-binder. The attributes and the initial value of
+-- the net come from the expression assigned to it, also when that expression
+-- is cast.
 mkNetDecl :: (Id, Term) -> NetlistMonad [Declaration]
-mkNetDecl (id_,tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withTicks ticks $ \_ -> do
+mkNetDecl (id_,stripCastSpine -> tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withTicks ticks $ \_ -> do
 
   lAttrs <- Lens.view localAttrs
   hwTy0 <- unsafeCoreTypeToHWTypeM' $(curLoc) (coreTypeOf id_)
