@@ -26,6 +26,8 @@ module Clash.Normalize.Transformations.Inline
   , inlineBndrsCleanup
   , inlineCast
   , inlineCastWorker
+  , inlineCastNonRep
+  , inlineCastNonRepWorker
   , inlineCleanup
   , inlineCleanupWorker
   , collapseRHSNoops
@@ -77,7 +79,7 @@ import Clash.Core.Term
   , stripTicks)
 import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
 import Clash.Core.Type
-  (TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
+  (Type, TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
 import Clash.Core.Util (isSignalType, primUCo, renameIds)
 import Clash.Core.Var (Id, Var(..), isGlobalId, isLocalId)
 import Clash.Core.VarEnv
@@ -91,8 +93,8 @@ import Clash.Primitives.Types
   (CompiledPrimMap, Primitive(..), TemplateKind(..))
 import Clash.Rewrite.Combinators (allR)
 import Clash.Rewrite.StrategyDSL
-  ( Transformation, onAppNode, onLet, onTickNode, onTyAppNode, onVarNode
-  , toTransformation)
+  ( Transformation, onAppNode, onCast, onLet, onTickNode, onTyAppNode
+  , onVarNode, toTransformation)
 import Clash.Rewrite.Types
   ( TransformContext(..), bindings, curFun, tcCache, topEntities
   , inlineConstantLimit, inlineFunctionLimit, inlineLimit
@@ -684,6 +686,66 @@ inlineNonRepWorker e@(Case scrut altsTy alts)
 inlineNonRepWorker e = pure e
 {-# SCC inlineNonRepWorker #-}
 
+-- | Inline the global binder in a cast from a non-representable type:
+--
+-- @
+--   (f xs) ▷ Signal dom (a -> b) ~ (a -> b)
+-- @
+--
+-- Such casts can only be eliminated against their inverse, which lives
+-- inside the body of @f@, so @f@ must be inlined. See
+-- Note [Casting signals] in "Clash.GHC.GHC2Core".
+inlineCastNonRep :: Transformation
+inlineCastNonRep =
+  toTransformation "inlineCastNonRep" (onCast 'inlineCastNonRepWorker)
+
+-- | The 'Cast' handler of 'inlineCastNonRep'.
+inlineCastNonRepWorker
+  :: HasCallStack
+  => TransformContext -> Term -> Term -> Type -> Type -> NormalizeSession Term
+inlineCastNonRepWorker _ctx e (collectArgsTicks -> (Var f, args, ticks)) from to
+  | isGlobalId f
+  = do
+    (cf,_)    <- Lens.use curFun
+    isInlined <- zoomExtra (alreadyInlined f cf)
+    limit     <- Lens.view inlineLimit
+    tcm       <- Lens.view tcCache
+    let
+      -- Constraint dictionary inlining always terminates, so we ignore the
+      -- usual inline safeguards.
+      notClassTy = not (isClassTy tcm from)
+      overLimit = notClassTy && (Maybe.fromMaybe 0 isInlined) > limit
+
+    bodyMaybe   <- lookupVarEnv f <$> Lens.use bindings
+    nonRepFrom <- isUntranslatableType False from
+    case (nonRepFrom, bodyMaybe) of
+      (True, Just b) -> do
+        if overLimit then
+          trace ($(curLoc) ++ [I.i|
+            InlineCastNonRep: #{showPpr (varName f)} already inlined
+            #{limit} times in: #{showPpr (varName cf)}. The type of the cast
+            expression is:
+
+              #{showPpr' def{displayTypes=True\} from}
+
+            Function #{showPpr (varName cf)} will not reach a normal form and
+            compilation might fail.
+
+            Run with '-fclash-inline-limit=N' to increase the inline limit to N.
+          |]) (return e)
+        else do
+          Monad.when notClassTy (zoomExtra (addNewInline f cf))
+
+          let fBody0 = mkTicks (bindingTerm b) (mkInlineTick f : ticks)
+          let fBody1 = mkApps fBody0 args
+
+          changed (Cast fBody1 from to)
+      _ ->
+        return e
+
+inlineCastNonRepWorker _ctx e _body _fromType _toType = return e
+{-# SCC inlineCastNonRepWorker #-}
+
 inlineOrLiftNonRep :: Transformation
 inlineOrLiftNonRep =
   toTransformation "bindOrLiftNonRep" (onLet 'inlineOrLiftNonRepWorker)
@@ -879,8 +941,14 @@ inlineWorkFreeWorker _ e@(collectArgsTicks -> (Var f,args@(_:_),ticks))
         then return True
         else do
           tcm <- Lens.view tcCache
-          let e'Ty = inferCoreTypeOf tcm e'
-          return (isSignalType tcm e'Ty)
+          return (isSignalType tcm (uncastTypeOf tcm e'))
+
+    -- The type of an expression before it was cast. A signal that is cast to
+    -- the type of its elements is still a signal.
+    uncastTypeOf tcm = \case
+      Cast e0 _ _ -> uncastTypeOf tcm e0
+      Tick _ e0 -> uncastTypeOf tcm e0
+      e0 -> inferCoreTypeOf tcm e0
 
 inlineWorkFreeWorker _ e@(collectTicks -> (Var f, ticks))
   | isLocalId f = return e

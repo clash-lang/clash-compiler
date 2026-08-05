@@ -127,6 +127,7 @@ constantPropagationSpec =
       , splitCastWork
       , argCastSpec
       , inlineCast
+      , inlineCastNonRep
       , elimCastCast
       ]
 
@@ -202,6 +203,13 @@ flattenSpec =
            topdownFix (chain [ named "appProp" appProp
                              , bindConstantVar
                              , caseCon
+                             -- Inlining a binder that was not normalized (due
+                             -- to a non-representable result type) exposes
+                             -- casts; clean them up.
+                             , caseCast
+                             , letCast
+                             , inlineCastNonRep
+                             , elimCastCast
                              ])) !->
   bottomup deadCode >-> -- See #3407
   letTL >->
