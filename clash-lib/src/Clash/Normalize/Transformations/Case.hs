@@ -70,6 +70,7 @@ import Clash.Sized.Internal.Unsigned as U (Unsigned, eq#)
 
 import Clash.Core.DataCon (DataCon(..))
 import Clash.Core.EqSolver
+import Clash.Core.Evaluator.KPush (kpush)
 import Clash.Core.FreeVars (freeLocalIds, localVarsDoNotOccurIn)
 import Clash.Core.HasType
 import Clash.Core.Literal (Literal(..))
@@ -84,7 +85,8 @@ import Clash.Core.Type
   (LitTy(..), Type(..), TypeView(..), coreView, coreView1, tyView)
 import Clash.Core.TysPrim (integerIsDc, naturalNsDc)
 import Clash.Core.Util
-  (dataConInstArgTysE, listToLets, mkInternalVar, mkWildValBinder)
+  ( dataConInstArgTysE, listToLets, mkInternalVar, mkWildValBinder
+  , squashCollectApp)
 import Clash.Core.Var (varName)
 import Clash.Core.VarEnv
   ( InScopeSet, elemVarSet, extendInScopeSet, extendInScopeSetList, mkVarSet
@@ -399,6 +401,25 @@ caseCon' ctx@(TransformContext is0 _) e subj ty alts = do
     isLitX n (LitTy (NumTy m)) = n == m
     isLitX n (coreView1 tcm -> Just t) = isLitX n t
     isLitX _ _ = False
+
+  -- The subject is a cast. Push the cast into the arguments of the applied
+  -- data constructor (KPush), or drop it when it squashes to refl, and try
+  -- again. When a casted primitive application is scrutinised, we try to
+  -- reduce it to WHNF first; the evaluator pushes casts too.
+  (Cast {}, _, _)
+    | Just (fun, args1, castM, ticks1) <- squashCollectApp tcm is0 subj
+    -> case (fun, castM) of
+         (_, Nothing) ->
+           changed =<< caseConOn ctx (mkApps (mkTicks fun ticks1) args1) ty alts
+         (Data dc, Just co)
+           | Just args2 <- kpush tcm dc args1 co
+           -> changed =<< caseConOn ctx (mkApps (mkTicks (Data dc) ticks1) args2) ty alts
+         (Prim _, Just _) ->
+           whnfRW True ctx subj $ \ctx1 subj1 -> case collectArgsTicks subj1 of
+             (Literal l,_,_) -> caseConOn ctx1 (Literal l) ty alts
+             (Data _,_,_)    -> caseConOn ctx1 subj1 ty alts
+             _               -> caseOneAlt e
+         _ -> caseOneAlt e
 
   -- Otherwise check whether the entire case-expression has a single
   -- alternative, and pick that one.

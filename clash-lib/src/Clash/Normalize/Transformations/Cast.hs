@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TemplateHaskellQuotes #-}
 
@@ -24,12 +25,13 @@ import GHC.Stack (HasCallStack)
 import Clash.Core.Name (nameOcc)
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
-  (Bind, LetBinding, Term(..), bindToList, collectArgs, stripTicks)
+  (Bind(..), LetBinding, Term(..), bindToList, collectArgs, collectTicks,
+   mkTicks, stripTicks)
 import Clash.Core.TermInfo (isCast)
-import Clash.Core.Type (Type, normalizeType)
+import Clash.Core.Type (Type)
+import Clash.Core.Util (castEqType)
 import Clash.Core.Var (isGlobalId, varName)
 import Clash.Core.VarEnv (InScopeSet)
-import Clash.Driver.Warning (warnAboutM)
 import Clash.Normalize.Transformations.Specialize (specialize)
 import Clash.Normalize.Types (NormalizeSession)
 import Clash.Rewrite.StrategyDSL
@@ -39,7 +41,6 @@ import Clash.Rewrite.Types
 import Clash.Rewrite.Util (changed, mkDerivedName, mkTmBinderFor)
 import Clash.Rewrite.WorkFree (isWorkFree)
 import Clash.Util (ClashException(..), curLoc)
-import Clash.Warning (ClashWarning(WarnCastSpecialization))
 
 -- | Push cast over an argument to a function into that function
 --
@@ -65,7 +66,7 @@ argCastSpec = toTransformation "argCastSpec" (onApp 'argCastSpecWorker)
 argCastSpecWorker
   :: HasCallStack
   => TransformContext -> Term -> Term -> Term -> NormalizeSession Term
-argCastSpecWorker ctx node f (stripTicks -> Cast e' _ _)
+argCastSpecWorker ctx@(TransformContext is0 _) node f (collectTicks -> (Cast e' t1 t2, ticks))
  -- Don't specialise when the arguments are casts-of-casts, these
  -- casts-of-casts will be eliminated by 'elimCastCast' during the
  -- normalization of the "current" function. We thus prevent the unnecessary
@@ -76,18 +77,14 @@ argCastSpecWorker ctx node f (stripTicks -> Cast e' _ _)
  , isGlobalId g = do
   bndrs <- Lens.use bindings
   isWorkFree workFreeBinders bndrs e' >>= \case
-    True -> specializeNode
-    False -> warn >> specializeNode
- where
-  specializeNode = specialize ctx node
-  warn = do
-    (_,sp) <- Lens.use curFun
-    warnAboutM WarnCastSpecialization sp $ unwords
-      [ $(curLoc) ++ "specializing a function on a non work-free"
-      , "cast. Generated HDL implementation might contain duplicate work."
-      , "Please report this as a bug.", "\n\nExpression where this occured:"
-      , "\n\n" ++ showPpr node
-      ]
+    True -> specialize ctx node
+    False -> do
+      -- Bind the work to a new binder, so we only specialize on a work-free
+      -- cast of a variable reference. A later pass then specializes on
+      -- @f (cast x)@ while the work is shared through the let-binding.
+      tcm <- Lens.view tcCache
+      x <- mkTmBinderFor is0 tcm (mkDerivedName ctx "argCastSpec") e'
+      changed (Let (NonRec x (mkTicks e' ticks)) (App f (Cast (Var x) t1 t2)))
 argCastSpecWorker _ctx node _function _argument = return node
 {-# SCC argCastSpecWorker #-}
 
@@ -99,17 +96,22 @@ caseCast = toTransformation "caseCast" (onCast 'caseCastWorker)
 caseCastWorker
   :: HasCallStack
   => TransformContext -> Term -> Term -> Type -> Type -> NormalizeSession Term
-caseCastWorker _ctx _node (stripTicks -> Case subj ty alts) ty1 ty2 = do
+caseCastWorker _ctx _node (collectTicks -> (Case subj _ty alts, ticks)) ty1 ty2 = do
   let alts' = map (\(p,e) -> (p, Cast e ty1 ty2)) alts
-  changed (Case subj ty alts')
+  changed (mkTicks (Case subj ty2 alts') ticks)
 caseCastWorker _ctx node _body _fromType _toType = return node
 {-# SCC caseCastWorker #-}
 
--- | Eliminate two back to back casts where the type going in and coming out are the same
+-- | Eliminate or merge two back to back casts, and eliminate casts between
+-- equal types:
 --
 -- @
---   (cast :: b -> a) $ (cast :: a -> b) x   ==> x
+--   (e ▷ A ~ B) ▷ B ~ A  ==> e
+--   (e ▷ A ~ B) ▷ B ~ C  ==> e ▷ A ~ C
+--   e ▷ A ~ A            ==> e
 -- @
+--
+-- Type equality is 'castEqType', see Note [Cast-equality oracle].
 elimCastCast :: Transformation
 elimCastCast = toTransformation "elimCastCast" (onCast 'elimCastCastWorker)
 
@@ -117,14 +119,13 @@ elimCastCast = toTransformation "elimCastCast" (onCast 'elimCastCastWorker)
 elimCastCastWorker
   :: HasCallStack
   => TransformContext -> Term -> Term -> Type -> Type -> NormalizeSession Term
-elimCastCastWorker _ctx node (stripTicks -> Cast e tyA tyB) tyB' tyC = do
+elimCastCastWorker _ctx node (collectTicks -> (Cast e tyA tyB, ticks)) tyB' tyC = do
   tcm <- Lens.view tcCache
-  let ntyA  = normalizeType tcm tyA
-      ntyB  = normalizeType tcm tyB
-      ntyB' = normalizeType tcm tyB'
-      ntyC  = normalizeType tcm tyC
-  if ntyB == ntyB' && ntyA == ntyC then changed e
-                                   else throwError
+  if castEqType tcm tyB tyB' then
+    if castEqType tcm tyA tyC
+      then changed (mkTicks e ticks)
+      else changed (Cast (mkTicks e ticks) tyA tyC)
+  else throwError
  where
   throwError = do
     (nm,sp) <- Lens.use curFun
@@ -132,7 +133,10 @@ elimCastCastWorker _ctx node (stripTicks -> Cast e tyA tyB) tyB' tyC = do
             ++ ": Found 2 nested casts whose types don't line up:\n"
             ++ showPpr node)
           Nothing)
-elimCastCastWorker _ctx node _body _fromType _toType = return node
+
+elimCastCastWorker _ctx node e tyA tyB = do
+  tcm <- Lens.view tcCache
+  if castEqType tcm tyA tyB then changed e else return node
 {-# SCC elimCastCastWorker #-}
 
 -- | Push a cast over a Let into it's body
@@ -143,8 +147,8 @@ letCast = toTransformation "letCast" (onCast 'letCastWorker)
 letCastWorker
   :: HasCallStack
   => TransformContext -> Term -> Term -> Type -> Type -> NormalizeSession Term
-letCastWorker _ctx _node (stripTicks -> Let binds body) ty1 ty2 =
-  changed $ Let binds (Cast body ty1 ty2)
+letCastWorker _ctx _node (collectTicks -> (Let binds body, ticks)) ty1 ty2 =
+  changed $ mkTicks (Let binds (Cast body ty1 ty2)) ticks
 letCastWorker _ctx node _body _fromType _toType = return node
 {-# SCC letCastWorker #-}
 
