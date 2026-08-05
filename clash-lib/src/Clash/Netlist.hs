@@ -59,7 +59,9 @@ import           Clash.Core.DataCon               (DataCon (..))
 import           Clash.Core.HasType
 import           Clash.Core.Literal               (Literal (..))
 import           Clash.Core.Name                  (Name(..), isIdentifierText)
+import           Clash.Core.HasFreeVars           (freeVarsOf)
 import           Clash.Core.Pretty                (showPpr)
+import           Clash.Core.Subst                 (extendIdSubstList, mkSubst, substTm)
 import           Clash.Core.Term
   (IsMultiPrim (..), PrimInfo (..), mpi_resultTypes,  Alt, Pat (..), Term (..),
    TickInfo (..), collectArgs, collectArgsTicks,
@@ -74,7 +76,7 @@ import           Clash.Core.Util                  (splitShouldSplit)
 import           Clash.Core.Var                   (Id, Var (..), isGlobalId)
 import           Clash.Core.VarEnv
   (VarEnv, emptyInScopeSet, emptyVarEnv, extendVarEnv, lookupVarEnv,
-   lookupVarEnv')
+   lookupVarEnv', mkInScopeSet)
 import           Clash.Driver.Types               (BindingMap, Binding(..), ClashEnv(..), ClashOpts (..))
 import           Clash.Netlist.BlackBox
 import qualified Clash.Netlist.Id                 as Id
@@ -946,6 +948,36 @@ mkProjection
   -> Alt
   -- ^ The field to be projected
   -> NetlistMonad (Expr, [Declaration])
+-- The alternative is not (a cast of) a variable, i.e. the term is not in
+-- A-normal form. This can happen when flattening inlines a binder that could
+-- not be normalized (e.g. one with a non-representable result type).
+-- Substitute the pattern variables with projections of the subject and compile
+-- the right-hand side as an expression.
+mkProjection declType mkDec bndr scrut altTy (pat@(DataPat _ exts xs), v)
+  | not (isProjectedVar (stripTicks v))
+  , not (bindsExistentials exts xs)
+  = do
+    tcm <- Lens.view tcCache
+    let assignTy = declTypeUsage declType
+        scrutTy = inferCoreTypeOf tcm scrut
+        is0 = mkInScopeSet (freeVarsOf (Case scrut scrutTy [(pat, v)]))
+        projOf x = Case scrut (coreTypeOf x) [(pat, Var x)]
+        subst = extendIdSubstList (mkSubst is0) [ (x, projOf x) | x <- xs ]
+        v' = substTm "mkProjection.nonVarAlt" subst v
+    (expr,decls) <- mkExpr False declType bndr v'
+    case bndr of
+      NetlistId nm _ | mkDec -> do
+        vHwTy <- unsafeCoreTypeToHWTypeM' $(curLoc) altTy
+        nm' <- Id.next nm
+        exprDecl <- mkInit declType assignTy nm' vHwTy expr
+        return (Identifier nm' Nothing, decls ++ exprDecl)
+      MultiId {} -> error "mkProjection: MultiId"
+      _ -> return (expr,decls)
+ where
+  isProjectedVar (Var _) = True
+  isProjectedVar (Cast (stripTicks -> Var _) _ _) = True
+  isProjectedVar _ = False
+
 mkProjection declType mkDec bndr scrut altTy alt@(pat,v) = do
   tcm <- Lens.view tcCache
   let assignTy = declTypeUsage declType
