@@ -50,7 +50,7 @@ import Clash.Core.Term
   , collectArgs, collectTicks, mkTicks, partitionTicks, stripTicks)
 import Clash.Core.TermInfo (isCon, isLocalVar, isPrim, isVar)
 import Clash.Core.TyCon (TyConMap)
-import Clash.Core.Type (Type, TypeView(..), coreView, tyView)
+import Clash.Core.Type (Type, TypeView(..), coreView, repView, tyView)
 import Clash.Core.Util (mkSelectorCase)
 import Clash.Core.Var (Id)
 import Clash.Core.VarEnv
@@ -203,7 +203,7 @@ isSimIOTy
   -> Type
   -- ^ Type to check for IO-likeness
   -> Bool
-isSimIOTy tcm ty = case tyView (coreView tcm ty) of
+isSimIOTy tcm ty = case tyView (repView tcm ty) of
   TyConApp tcNm args
     | nameOcc tcNm == Text.showt ''SimIO
     -> True
