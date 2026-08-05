@@ -88,7 +88,10 @@ constantPropagationSpec =
   dec >->
   conSpec
   where
-    etaTL              = pass "etaTL" 'etaExpansionTL !-> topdown appProp
+    -- Eta-expanding through a newtype of a function type introduces casts,
+    -- which 'elimCastCast' cleans up.
+    etaTL              = pass "etaTL" 'etaExpansionTL !->
+                         topdown (chain [appProp, elimCastCast])
     -- The outer repeatR is still needed: inlineNR is a full traversal whose
     -- results can only be processed by re-running the top-down chain from the
     -- new root.

@@ -62,7 +62,7 @@ import           Clash.Core.Name                  (Name (..), NameSort (..))
 import           Clash.Core.Term
   (Term (..), collectArgs, collectArgsTicks, collectBndrs, mkApps, mkTicks,
    walkTerm)
-import           Clash.Core.Type                  (Type, splitCoreFunForallTy)
+import           Clash.Core.Type                  (Type, splitRepFunForallTy)
 import           Clash.Core.Util                  (renameIds)
 import           Clash.Core.TyCon (TyConMap)
 import           Clash.Core.Type                  (isFunTy, isPolyTy)
@@ -202,7 +202,7 @@ normalize' nm = do
                          |]
         in throw (ClashException sp msg msgExtra)
 
-      let (args,resTy) = splitCoreFunForallTy tcm ty1
+      let (args,resTy) = splitRepFunForallTy tcm ty1
           isTopEnt = nm `elemVarSet` topEnts
           isFunction = not $ null $ rights args
 
