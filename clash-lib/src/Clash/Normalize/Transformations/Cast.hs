@@ -33,7 +33,7 @@ import Clash.Core.Type (Type)
 import Clash.Core.Util (castEqType, undefinedPrims, undefinedXPrims)
 import qualified Clash.Normalize.Primitives as NP (undefined, undefinedX)
 import Clash.Core.Var (isGlobalId, varName)
-import Clash.Core.VarEnv (InScopeSet)
+import Clash.Core.VarEnv (InScopeSet, extendInScopeSetList)
 import Clash.Normalize.Transformations.Specialize (specialize)
 import Clash.Normalize.Types (NormalizeSession)
 import Clash.Rewrite.StrategyDSL
@@ -191,8 +191,13 @@ splitCastWorkWorker
   :: HasCallStack
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
 splitCastWorkWorker ctx@(TransformContext is0 _) node bind body = do
+  -- The new binders derive their name (and, unless it collides with the
+  -- in-scope set, their unique!) from the closest let-binder, which is one
+  -- of the binders of this letrec: make sure they are all in scope.
+  let vs = bindToList bind
+      is1 = extendInScopeSetList is0 (map fst vs)
   (vss', Monoid.getAny -> hasChanged) <-
-    listen (mapM (splitCastLetBinding is0) (bindToList bind))
+    listen (mapM (splitCastLetBinding is1) vs)
   let vs' = concat vss'
   if hasChanged then changed (Letrec vs' body)
                 else return node
