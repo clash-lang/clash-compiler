@@ -154,6 +154,8 @@ runNormalization env supply globals typeTrans peEval eval rcsMap topEnts =
                   normalization
                   constantPropagation
                   HashMap.empty -- workFreeAppCache
+                  emptyVarEnv -- binderOrigin
+                  Map.empty   -- originReachable
 
 normalize
   :: [Id]

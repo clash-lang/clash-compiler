@@ -141,6 +141,8 @@ instance Default NormalizeState where
     , _normalizationStrategy=normalization
     , _constantPropagationStrategy=constantPropagation
     , _workFreeAppCache=HashMap.empty
+    , _binderOrigin=emptyVarEnv
+    , _originReachable=Map.empty
     }
 
 instance Default InScopeSet where
