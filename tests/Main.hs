@@ -1061,6 +1061,7 @@ runClashTest = defaultMain
         ]
       , clashTestGroup "Types"
         [ runTest "TypeFamilyReduction" def{hdlSim=[]}
+        , runTest "PolykindedDataFamily" def
         , runTest "NatExp" def{hdlSim=[]}
         ]
       , clashTestGroup "TopEntity"

@@ -1,6 +1,6 @@
 {-|
   Copyright   :  (C) 2012-2016, University of Twente
-                     2021-2024, QBayLogic B.V.
+                     2021-2026, QBayLogic B.V.
   License     :  BSD2 (see the file LICENSE)
   Maintainer  :  QBayLogic B.V. <devops@qbaylogic.com>
 
@@ -11,6 +11,7 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
+{-# LANGUAGE NamedFieldPuns #-}
 
 module Clash.Core.TyCon
   ( TyCon (..)
@@ -23,6 +24,7 @@ module Clash.Core.TyCon
   , isNewTypeTc
   , isPromotedDc
   , tyConDataCons
+  , dataFamilyInst
   )
 where
 
@@ -51,6 +53,9 @@ data TyCon
   , tyConArity  :: !Int         -- ^ Number of type arguments
   , algTcRhs    :: !AlgTyConRhs -- ^ DataCon definitions
   , isClassTc   :: !Bool        -- ^ Is this a class dictionary?
+  , tyConFamilyInst :: !(Maybe ([TyVar],Type))
+  -- ^ Parameters and source family application of a data family instance.
+  -- See Note [Data family representations] in Clash.Core.Type.
   }
   | PromotedDataCon
   { tyConUniq   :: {-# UNPACK #-} !Unique -- invariant (same as dcUniq)
@@ -116,6 +121,11 @@ mkKindTyCon :: TyConName
             -> TyCon
 mkKindTyCon name kind
   = PrimTyCon (nameUniq name) name kind 0
+
+-- | The source family application of a data-family representation constructor.
+dataFamilyInst :: TyCon -> Maybe ([TyVar],Type)
+dataFamilyInst AlgTyCon{tyConFamilyInst} = tyConFamilyInst
+dataFamilyInst _ = Nothing
 
 -- | Does the TyCon look like a tuple TyCon
 isTupleTyConLike :: TyConName -> Bool
