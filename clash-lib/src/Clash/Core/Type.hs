@@ -2,7 +2,7 @@
   Copyright   :  (C) 2012-2016, University of Twente,
                      2016     , Myrtle Software Ltd,
                      2017     , Google Inc.
-                     2021-2024, QBayLogic B.V.
+                     2021-2026, QBayLogic B.V.
   License     :  BSD2 (see the file LICENSE)
   Maintainer  :  QBayLogic B.V. <devops@qbaylogic.com>
 
@@ -32,6 +32,7 @@ module Clash.Core.Type
   , tyView
   , coreView
   , coreView1
+  , dataFamilyView
   , mkTyConTy
   , mkFunTy
   , mkPolyFunTy
@@ -264,6 +265,39 @@ newTyConInstRhs (tvs,ty) tys
   where
     (tys1, tys2) = splitAtList tvs tys
 
+-- | Recover the source family application of a representation constructor.
+dataFamilyView :: TyConMap -> Type -> Maybe Type
+dataFamilyView tcm (tyView -> TyConApp tc args) = do
+  inst <- dataFamilyInst =<< UniqMap.lookup tc tcm
+  newTyConInstRhs inst args
+dataFamilyView _ _ = Nothing
+
+{- Note [Data family representations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In a data family, each instance defines its own constructors and fields.
+Here the type argument to Tagged selects the instance.
+
+  data family Tagged a
+  data instance Tagged Bool = Off | On
+  newtype instance Tagged Int = Count Int
+
+  type family Width a :: Nat
+  type instance Width (Tagged a) = 8
+
+For the Bool instance, GHC generates the representation type constructor
+R:TaggedBool and a coercion proving that it has the same representation as
+Tagged Bool. See Note [Data type families] in GHC.
+
+Clash translates Tagged Bool to R:TaggedBool. After specialization,
+Width R:TaggedBool can get stuck because the equation matches Width (Tagged a)
+(#3548). We record Tagged Bool in tyConFamilyInst on R:TaggedBool so the
+matcher can recover the source type and reduce the width to 8.
+
+Once Clash preserves Tagged Bool in type arguments and keeps the casts that
+use GHC's coercion for construction and pattern matching (#3352), Width can
+reduce directly and we can drop tyConFamilyInst.
+-}
+
 -- | Make a function type of an argument and result type
 mkFunTy :: Type -> Type -> Type
 mkFunTy t1 = AppTy (AppTy (ConstTy Arrow) t1)
@@ -442,12 +476,17 @@ funSubst tcm (Just s) = uncurry go
       -- So this is why, whenever we match against a type variable, we first
       -- check if there is already a substitution defined for this type variable,
       -- and if so, the applied type, and the type in the substitution should match.
-      Just ty' | ty' `aeqType` ty -> Just s
+      Just ty' | ty' `aeqType` ty
+               || familyType ty' `aeqType` familyType ty -> Just s
       _ -> Nothing
 
     -- Only look through annotations in RHS after the VarTy case, so we can
     -- preserve annotations in the substitution created by the VarTy case above
     go t1 (AnnType _ t2) = go t1 t2
+
+    go t1 t2
+      | Just t1' <- dataFamilyView tcm t1 = go t1' t2
+      | Just t2' <- dataFamilyView tcm t2 = go t1 t2'
 
     -- [Note] funSubst FunTy
     --
@@ -481,6 +520,18 @@ funSubst tcm (Just s) = uncurry go
       | l1 == l2 = Just s
 
     go _ _ = Nothing
+
+    -- Recover source data family types before checking a repeated pattern variable.
+    -- For example, Maybe R:TaggedBool becomes Maybe (Tagged Bool).
+    -- See Note [Data family representations].
+    familyType ty
+      | Just ty' <- dataFamilyView tcm ty = familyType ty'
+    familyType (AppTy f a) = AppTy (familyType f) (familyType a)
+    -- aeqType compares forall binder kinds as well as their bodies.
+    familyType (ForAllTy v ty) =
+      ForAllTy (v{varType = familyType (varType v)}) (familyType ty)
+    familyType (AnnType attrs ty) = AnnType attrs (familyType ty)
+    familyType ty = ty
 
 {- [Note: Eager type families]
 
@@ -714,6 +765,10 @@ normalizeType tcMap = go
       -> mkTyConApp tcNm (map go args)
       | otherwise
       -> case UniqMap.find tcNm tcMap of
+          -- Unwrapping a newtype instance here would lose its family.
+          -- See Note [Data family representations].
+          AlgTyCon{algTcRhs = NewTyCon{}, tyConFamilyInst = Just _}
+             -> mkTyConApp tcNm (map go args)
           AlgTyCon {algTcRhs = (NewTyCon _ nt)}
              -> case newTyConInstRhs nt args of
                   Just ty' -> go ty'

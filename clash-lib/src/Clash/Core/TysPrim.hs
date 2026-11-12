@@ -186,7 +186,15 @@ integerPrimTc =
       }
     rhs = DataTyCon [isDc,ipDc,inDc]
   in
-    AlgTyCon uniq name liftedTypeKind 0 rhs False
+    AlgTyCon
+      { tyConUniq = uniq
+      , tyConName = name
+      , tyConKind = liftedTypeKind
+      , tyConArity = 0
+      , algTcRhs = rhs
+      , isClassTc = False
+      , tyConFamilyInst = Nothing
+      }
 
 naturalNsDc = nsDc
   where
@@ -222,7 +230,15 @@ naturalPrimTc =
       }
     rhs = DataTyCon [nsDc,nbDc]
    in
-    AlgTyCon uniq name liftedTypeKind 0 rhs False
+    AlgTyCon
+      { tyConUniq = uniq
+      , tyConName = name
+      , tyConKind = liftedTypeKind
+      , tyConArity = 0
+      , algTcRhs = rhs
+      , isClassTc = False
+      , tyConFamilyInst = Nothing
+      }
 charPrimTc    = liftedPrimTC charPrimTyConName
 stringPrimTc  = liftedPrimTC stringPrimTyConName
 wordPrimTc    = liftedPrimTC wordPrimTyConName
