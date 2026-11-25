@@ -153,7 +153,8 @@ executable clash-testsuite
   main-is:             Main.hs
 
   build-tool-depends:
-    clash-ghc:clash
+    clash-ghc:clash,
+    clash-ghc:clashi
 
   build-depends:
     clash-testsuite,
