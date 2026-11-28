@@ -124,6 +124,23 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
             (pair word32PrimTy)
             ==> Undefined
       ]
+
+  , testGroup "quotRemWord2# (#3566)"
+      [ testCase "divides a number of two words" $
+          apply 'GHC.Exts.quotRemWord2# [word 1, word 0, word 3]
+            (pair wordPrimTy)
+            ==> Constructor
+                  [ Value (WordLiteral 6148914691236517205)
+                  , Value (WordLiteral 1) ]
+      , testCase "a zero divisor gives an undefined result" $
+          apply 'GHC.Exts.quotRemWord2# [word 1, word 2, word 0]
+            (pair wordPrimTy)
+            ==> Undefined
+      , testCase "a high word equal to the divisor gives an undefined result" $
+          apply 'GHC.Exts.quotRemWord2# [word 3, word 0, word 3]
+            (pair wordPrimTy)
+            ==> Undefined
+      ]
   ]
  where
   maxInt = toInteger (maxBound :: Int)

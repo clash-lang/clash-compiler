@@ -127,6 +127,8 @@ data PrimStepContext = PrimStepContext
   , reduceWith :: Machine -> Term -> Maybe Machine
   , reduceWHNF :: Term -> Maybe Machine
   , reduceWHNF' :: Machine -> Term -> Maybe Machine
+  , undefinedResult :: Term
+  -- ^ An undefined value of the type of the primitive's result.
   , mkResultTuple :: [Term] -> Term
   -- ^ Build result tuple, if applicable
   , catchDivByZero :: Term -> Term
@@ -174,12 +176,11 @@ mkPrimStepContext tcm isSubj pInfo tys args mach = PrimStepContext{..}
     reduceWith :: Machine -> Term -> Maybe Machine
     reduceWith mach0 e = case isX e of
       Left msg ->
-        let resTy = getResultTy tcm ty tys
-            warning = unlines
+        let warning = unlines
               [ "Warning: caught XException: \"" ++ msg ++ "\" while trying to evaluate: "
               , showPpr (mkApps (Prim pInfo) (map (Left . valToTerm) args))
               ]
-        in trace warning (Just (setTerm (TyApp (Prim NP.undefined) resTy) mach0))
+        in trace warning (Just (setTerm undefinedResult mach0))
       Right e' -> Just (setTerm e' mach0)
 
     reduceWHNF e =
@@ -196,14 +197,15 @@ mkPrimStepContext tcm isSubj pInfo tys args mach = PrimStepContext{..}
     makeUndefinedIf wantToHandle tm =
       case unsafeDupablePerformIO $ tryJust selectException (evaluate $ force tm) of
         Right b -> b
-        Left e -> trace (msg e) (TyApp (Prim NP.undefined) resTy)
+        Left e -> trace (msg e) undefinedResult
       where
-        resTy = getResultTy tcm ty tys
         selectException e | wantToHandle e = Just e
                           | otherwise = Nothing
         msg e = unlines ["Warning: caught exception: \"" ++ show e ++ "\" while trying to evaluate: "
                         , showPpr (mkApps (Prim pInfo) (map (Left . valToTerm) args))
                         ]
+
+    undefinedResult = TyApp (Prim NP.undefined) (getResultTy tcm ty tys)
 
     mkResultTuple fields =
       let TyConApp tupTcNm tyArgs = tyView (getResultTy tcm ty tys)

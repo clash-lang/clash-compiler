@@ -377,17 +377,18 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemWord2#) $ \case
       PrimStepContext{..} | [i,j,k'] <- wordLiterals' args
-        -> let (_,tyView -> TyConApp tupTcNm tyArgs) = splitFunForallTy ty
-               (Just tupTc) = UniqMap.lookup tupTcNm tcm
-               [tupDc] = tyConDataCons tupTc
-               !(W# a)  = fromInteger i
+        -> let !(W# a)  = fromInteger i
                !(W# b)  = fromInteger j
                !(W# c)  = fromInteger k'
-               !(# x, y #) = quotRemWord2# a b c
-           in  reduce $
-               mkApps (Data tupDc) (map Right tyArgs ++
-                       [ Left $ catchDivByZero (Literal . WordLiteral . toInteger $ W# x)
-                       , Left $ catchDivByZero (Literal . WordLiteral . toInteger $ W# y)])
+           -- quotRemWord2# requires the high word to be smaller than the
+           -- divisor, and kills the process otherwise.
+           in  if W# a >= W# c then
+                 reduce undefinedResult
+               else
+                 let !(# x, y #) = quotRemWord2# a b c
+                 in  reduce $ mkResultTuple
+                       [ Literal . WordLiteral . toInteger $ W# x
+                       , Literal . WordLiteral . toInteger $ W# y ]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.and#) $ \case
