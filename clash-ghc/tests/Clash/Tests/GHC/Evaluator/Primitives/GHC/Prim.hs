@@ -18,7 +18,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase)
 
 import Clash.Core.Literal (Literal (..))
-import Clash.Core.TysPrim (intPrimTy)
+import Clash.Core.TysPrim (intPrimTy, wordPrimTy)
 
 import Test.Clash.GHC.Evaluator.Primitive
 
@@ -31,6 +31,27 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
       apply 'GHC.Exts.addIntC# [int maxInt, int 1]
         (unboxedTuple [intPrimTy, intPrimTy])
         ==> Constructor [Value (IntLiteral minInt), Value (IntLiteral 1)]
+
+  , testGroup "ctz8#, ctz16# and ctz32# count within their width (#3559)"
+      [ testCase "ctz8# 0" $
+          apply 'GHC.Exts.ctz8# [word 0] wordPrimTy ==> Value (WordLiteral 8)
+      , testCase "ctz8# 0x100" $
+          apply 'GHC.Exts.ctz8# [word 0x100] wordPrimTy ==> Value (WordLiteral 8)
+      , testCase "ctz8# 0x0C" $
+          apply 'GHC.Exts.ctz8# [word 0x0C] wordPrimTy ==> Value (WordLiteral 2)
+      , testCase "ctz16# 0" $
+          apply 'GHC.Exts.ctz16# [word 0] wordPrimTy ==> Value (WordLiteral 16)
+      , testCase "ctz16# 0x10000" $
+          apply 'GHC.Exts.ctz16# [word 0x10000] wordPrimTy ==> Value (WordLiteral 16)
+      , testCase "ctz16# 0x0C00" $
+          apply 'GHC.Exts.ctz16# [word 0x0C00] wordPrimTy ==> Value (WordLiteral 10)
+      , testCase "ctz32# 0" $
+          apply 'GHC.Exts.ctz32# [word 0] wordPrimTy ==> Value (WordLiteral 32)
+      , testCase "ctz32# 0x100000000" $
+          apply 'GHC.Exts.ctz32# [word 0x100000000] wordPrimTy ==> Value (WordLiteral 32)
+      , testCase "ctz32# 0x000C0000" $
+          apply 'GHC.Exts.ctz32# [word 0x000C0000] wordPrimTy ==> Value (WordLiteral 18)
+      ]
   ]
  where
   maxInt = toInteger (maxBound :: Int)

@@ -522,17 +522,17 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.ctz8#) $ \case
       PrimStepContext{..} | [i] <- wordLiterals' args
-        -> reduce . integerToWordLiteral . toInteger . countTrailingZeros . (fromInteger :: Integer -> Word) $ i .&. (bit 8 - 1)
+        -> reduce . integerToWordLiteral . toInteger . countTrailingZeros . (fromInteger :: Integer -> Word8) $ i
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.ctz16#) $ \case
       PrimStepContext{..} | [i] <- wordLiterals' args
-        -> reduce . integerToWordLiteral . toInteger . countTrailingZeros . (fromInteger :: Integer -> Word) $ i .&. (bit 16 - 1)
+        -> reduce . integerToWordLiteral . toInteger . countTrailingZeros . (fromInteger :: Integer -> Word16) $ i
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.ctz32#) $ \case
       PrimStepContext{..} | [i] <- wordLiterals' args
-        -> reduce . integerToWordLiteral . toInteger . countTrailingZeros . (fromInteger :: Integer -> Word) $ i .&. (bit 32 - 1)
+        -> reduce . integerToWordLiteral . toInteger . countTrailingZeros . (fromInteger :: Integer -> Word32) $ i
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.ctz64#) $ \case
