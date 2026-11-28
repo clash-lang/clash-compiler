@@ -308,9 +308,7 @@ primitives =
   , primStepEntry $(textNameLit 'GHC.Num.Integer.integerToNatural) $ \case
       PrimStepContext{..}
         | [i] <- integerLiterals' args
-        ->
-         let nTy = snd (splitFunForallTy ty) in
-         reduce (checkNaturalRange1 nTy i id)
+        -> reduce (naturalToNaturalLiteral (GHC.Num.Integer.integerToNatural i))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Num.Integer.integerToNaturalClamp) $ \case

@@ -18,7 +18,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase)
 
 import Clash.Core.Literal (Literal (..))
-import Clash.Core.TysPrim (integerPrimTy)
+import Clash.Core.TysPrim (integerPrimTy, naturalPrimTy)
 
 import Test.Clash.GHC.Evaluator.Primitive
 
@@ -36,6 +36,10 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Num.Integer"
           apply 'GHC.Num.Integer.integerDivMod# [integer 5, integer 0] pair
             ==> Undefined
       ]
+
+  , testCase "integerToNatural of a negative number is its absolute value (#3565)" $
+      apply 'GHC.Num.Integer.integerToNatural [integer (-5)] naturalPrimTy
+        ==> Value (NaturalLiteral 5)
   ]
  where
   pair = unboxedTuple [integerPrimTy, integerPrimTy]
