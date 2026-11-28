@@ -169,6 +169,32 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
             (pair int32PrimTy)
             ==> Undefined
       ]
+
+  , testGroup "indexWordArray# (#3569)"
+      [ testCase "reads a word" $
+          apply 'GHC.Exts.indexWordArray# [wordArray [1, 2], int 1] wordPrimTy
+            ==> Value (WordLiteral 2)
+      , testCase "an index past the end gives an undefined result" $
+          apply 'GHC.Exts.indexWordArray# [wordArray [1, 2], int 2] wordPrimTy
+            ==> Undefined
+      , testCase "a negative index gives an undefined result" $
+          apply 'GHC.Exts.indexWordArray# [wordArray [1, 2], int (-1)]
+            wordPrimTy
+            ==> Undefined
+      , testCase "an index whose byte offset overflows is undefined" $
+          apply 'GHC.Exts.indexWordArray# [wordArray [1, 2], int maxInt]
+            wordPrimTy
+            ==> Undefined
+      ]
+
+  , testGroup "readWordArray# (#3569)"
+      [ testCase "reads a word" $
+          readWord 1 ==> Value (WordLiteral 2)
+      , testCase "an index past the end gives an undefined result" $
+          readWord 2 ==> Undefined
+      , testCase "a negative index gives an undefined result" $
+          readWord (-1) ==> Undefined
+      ]
   ]
  where
   maxInt = toInteger (maxBound :: Int)
@@ -195,3 +221,13 @@ wordShift name primitive amount =
  where
   !(W# x) = noinline 5
   !(I# shift) = noinline amount
+
+-- | Read the word at this index of a mutable array that holds 1 and 2.
+readWord :: Integer -> IO Result
+readWord index = do
+  result <- apply 'GHC.Exts.readWordArray#
+    [mutableWordArray [1, 2], int index, realWorld]
+    (unboxedTuple [statePrimTy, wordPrimTy])
+  pure $ case result of
+    Constructor [_state, value] -> value
+    other -> other

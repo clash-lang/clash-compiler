@@ -717,6 +717,14 @@ boolToBoolLiteral tcm ty b =
 charToCharLiteral :: Char -> Term
 charToCharLiteral = Literal . CharLiteral
 
+-- | Whether the byte array holds a word at this index, counted in words. The
+-- byte array primitives do not check this.
+hasWordAt :: BA.ByteArray -> Integer -> Bool
+hasWordAt bytes index =
+  0 <= index && (index + 1) * wordSize <= toInteger (BA.sizeofByteArray bytes)
+ where
+  wordSize = toInteger (finiteBitSize (0 :: Word) `div` 8)
+
 integerToIntLiteral :: Integer -> Term
 integerToIntLiteral = Literal . IntLiteral . toInteger . (fromInteger :: Integer -> Int) -- for overflow behavior
 

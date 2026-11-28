@@ -1949,11 +1949,13 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.indexWordArray#) $ \case
       PrimStepContext{..}
-        | [Lit (ByteArrayLiteral (BA.ByteArray ba)),iV] <- args
+        | [Lit (ByteArrayLiteral bytes),iV] <- args
         , [i] <- intLiterals' [iV]
-        -> let !(I# i') = fromInteger i
-               !w       = indexWordArray# ba i'
-           in  reduce (Literal (WordLiteral (toInteger (W# w))))
+        -> let w :: Word
+               w = BA.indexByteArray bytes (fromInteger i)
+           in  reduce $
+                 if bytes `hasWordAt` i then Literal (WordLiteral (toInteger w))
+                 else undefinedResult
       _ -> Nothing
 
 
@@ -2052,21 +2054,15 @@ primitives =
           ,PrimVal rwTy _ _
           ] <- args
         , [ba,off] <- intLiterals' [baV,offV]
-        -> let (_,tyView -> TyConApp tupTcNm tyArgs) = splitFunForallTy ty
-               (Just tupTc) = UniqMap.lookup tupTcNm tcm
-               [tupDc] = tyConDataCons tupTc
-               Just (Literal (ByteArrayLiteral ba1)) =
+        -> let Just (Literal (ByteArrayLiteral ba1)) =
                   primLookup (fromInteger ba) mach
-               !(I# off') = fromInteger off
-               w = unsafeDupablePerformIO $ do
-                      BA.MutableByteArray mba <- BA.unsafeThawByteArray ba1
-                      IO (\s -> case readWordArray# mba off' s of
-                            (# s', w' #) -> (# s',  W# w' #))
-               newE = mkApps (Data tupDc) (map Right tyArgs ++
-                        [Left (Prim rwTy)
-                        ,Left (Literal (WordLiteral (toInteger w)))
-                        ])
-           in reduce newE
+               w :: Word
+               w = BA.indexByteArray ba1 (fromInteger off)
+           in  reduce $
+                 if ba1 `hasWordAt` off then
+                   mkResultTuple [Prim rwTy, Literal (WordLiteral (toInteger w))]
+                 else
+                   undefinedResult
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.copyAddrToByteArray#) $ \case
