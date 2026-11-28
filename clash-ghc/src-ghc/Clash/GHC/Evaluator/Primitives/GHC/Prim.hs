@@ -276,19 +276,21 @@ primitives =
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.uncheckedIShiftL#) $ \case
-      PrimStepContext{..}
-        | [ Lit (IntLiteral i)
-          , Lit (IntLiteral s)
-          ] <- args
-        -> reduce (integerToIntLiteral (i `shiftL` fromInteger s))
+      PrimStepContext{..} | Just (i,j) <- intLiterals args
+        -> let !(I# a)  = fromInteger i
+               !(I# b)  = fromInteger j
+               c :: Int#
+               c = uncheckedIShiftL# a b
+           in  reduce (integerToIntLiteral (toInteger $ I# c))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.uncheckedIShiftRA#) $ \case
-      PrimStepContext{..}
-        | [ Lit (IntLiteral i)
-          , Lit (IntLiteral s)
-          ] <- args
-        -> reduce (integerToIntLiteral (i `shiftR` fromInteger s))
+      PrimStepContext{..} | Just (i,j) <- intLiterals args
+        -> let !(I# a)  = fromInteger i
+               !(I# b)  = fromInteger j
+               c :: Int#
+               c = uncheckedIShiftRA# a b
+           in  reduce (integerToIntLiteral (toInteger $ I# c))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.uncheckedIShiftRL#) $ \case
@@ -423,7 +425,11 @@ primitives =
         | [ Lit (WordLiteral w)
           , Lit (IntLiteral  i)
           ] <- args
-        -> reduce (integerToWordLiteral (w `shiftL` fromInteger i))
+        -> let !(W# a)  = fromInteger w
+               !(I# b)  = fromInteger i
+               c :: Word#
+               c = uncheckedShiftL# a b
+           in  reduce (integerToWordLiteral (toInteger $ W# c))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.uncheckedShiftRL#) $ \case
@@ -431,7 +437,11 @@ primitives =
         | [ Lit (WordLiteral w)
           , Lit (IntLiteral  i)
           ] <- args
-        -> reduce (Literal (WordLiteral (w `shiftR` fromInteger i)))
+        -> let !(W# a)  = fromInteger w
+               !(I# b)  = fromInteger i
+               c :: Word#
+               c = uncheckedShiftRL# a b
+           in  reduce (integerToWordLiteral (toInteger $ W# c))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.word2Int#) $ \case

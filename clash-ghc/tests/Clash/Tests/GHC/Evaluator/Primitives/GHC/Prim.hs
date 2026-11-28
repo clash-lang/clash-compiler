@@ -13,9 +13,11 @@ module Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim
   ( tests
   ) where
 
+import GHC.Exts (Int (I#), Int#, Word (W#), Word#, noinline)
 import qualified GHC.Exts
+import qualified Language.Haskell.TH as TH
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (testCase)
+import Test.Tasty.HUnit (Assertion, testCase)
 
 import Clash.Core.Literal (Literal (..))
 import Clash.Core.TysPrim (intPrimTy, word64PrimTy, wordPrimTy)
@@ -65,7 +67,46 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
   , testCase "uncheckedShiftL# drops the bits it shifts out (#3561)" $
       apply 'GHC.Exts.uncheckedShiftL# [word 2, int 63] wordPrimTy
         ==> Value (WordLiteral 0)
+
+  -- GHC does not specify these shifts, so compare with the primitives
+  -- themselves.
+  , testGroup "unchecked shifts by -1 and 64 do what the primitive does (#3562)"
+      [ testCase "uncheckedIShiftL# by -1" $
+          intShift 'GHC.Exts.uncheckedIShiftL# GHC.Exts.uncheckedIShiftL# (-1)
+      , testCase "uncheckedIShiftL# by 64" $
+          intShift 'GHC.Exts.uncheckedIShiftL# GHC.Exts.uncheckedIShiftL# 64
+      , testCase "uncheckedIShiftRA# by -1" $
+          intShift 'GHC.Exts.uncheckedIShiftRA# GHC.Exts.uncheckedIShiftRA# (-1)
+      , testCase "uncheckedIShiftRA# by 64" $
+          intShift 'GHC.Exts.uncheckedIShiftRA# GHC.Exts.uncheckedIShiftRA# 64
+      , testCase "uncheckedShiftL# by -1" $
+          wordShift 'GHC.Exts.uncheckedShiftL# GHC.Exts.uncheckedShiftL# (-1)
+      , testCase "uncheckedShiftL# by 64" $
+          wordShift 'GHC.Exts.uncheckedShiftL# GHC.Exts.uncheckedShiftL# 64
+      , testCase "uncheckedShiftRL# by -1" $
+          wordShift 'GHC.Exts.uncheckedShiftRL# GHC.Exts.uncheckedShiftRL# (-1)
+      , testCase "uncheckedShiftRL# by 64" $
+          wordShift 'GHC.Exts.uncheckedShiftRL# GHC.Exts.uncheckedShiftRL# 64
+      ]
   ]
  where
   maxInt = toInteger (maxBound :: Int)
   minInt = toInteger (minBound :: Int)
+
+-- | Check that the evaluator shifts 5 by the amount like the primitive does.
+intShift :: TH.Name -> (Int# -> Int# -> Int#) -> Int -> Assertion
+intShift name primitive amount =
+  apply name [int 5, int (toInteger amount)] intPrimTy
+    ==> Value (IntLiteral (toInteger (I# (primitive x shift))))
+ where
+  !(I# x) = noinline 5
+  !(I# shift) = noinline amount
+
+-- | Check that the evaluator shifts 5 by the amount like the primitive does.
+wordShift :: TH.Name -> (Word# -> Int# -> Word#) -> Int -> Assertion
+wordShift name primitive amount =
+  apply name [word 5, int (toInteger amount)] wordPrimTy
+    ==> Value (WordLiteral (toInteger (W# (primitive x shift))))
+ where
+  !(W# x) = noinline 5
+  !(I# shift) = noinline amount
