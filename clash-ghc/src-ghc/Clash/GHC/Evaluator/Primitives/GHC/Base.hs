@@ -41,7 +41,8 @@ primitives =
         | [ DC intDc [Left (Literal (IntLiteral i))]
           , DC _     [Left (Literal (IntLiteral j))]
           ] <- args
-        -> reduce (catchDivByZero (App (Data intDc) (Literal (IntLiteral (i `quot` j)))))
+        -> reduce $ catchArithException $ App (Data intDc)
+             (Literal (IntLiteral (toInteger (fromInteger i `quot` fromInteger j :: Int))))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Base.remInt) $ \case
@@ -57,7 +58,8 @@ primitives =
         | [ DC intDc [Left (Literal (IntLiteral i))]
           , DC _     [Left (Literal (IntLiteral j))]
           ] <- args
-        -> reduce (catchDivByZero (App (Data intDc) (Literal (IntLiteral (i `div` j)))))
+        -> reduce $ catchArithException $ App (Data intDc)
+             (Literal (IntLiteral (toInteger (fromInteger i `div` fromInteger j :: Int))))
       _ -> Nothing
 
 

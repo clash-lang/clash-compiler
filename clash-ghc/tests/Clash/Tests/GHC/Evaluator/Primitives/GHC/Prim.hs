@@ -273,6 +273,15 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
             [mutableWordArray [1], int 16, realWorld] statePrimTy
             ==> Undefined
       ]
+
+  , testGroup "quotInt# and quotRemInt# of minBound by -1 are undefined (#3571)"
+      [ testCase "quotInt#" $
+          apply 'GHC.Exts.quotInt# [int minInt, int (-1)] intPrimTy
+            ==> Undefined
+      , testCase "quotRemInt#" $
+          apply 'GHC.Exts.quotRemInt# [int minInt, int (-1)] (pair intPrimTy)
+            ==> Undefined
+      ]
   ]
  where
   maxInt = toInteger (maxBound :: Int)

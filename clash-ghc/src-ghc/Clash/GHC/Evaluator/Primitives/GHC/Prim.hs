@@ -136,7 +136,8 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotInt#) $ \case
       PrimStepContext{..} | Just (i,j) <- intLiterals args
-        -> reduce $ catchDivByZero (integerToIntLiteral (i `quot` j))
+        -> reduce $ catchArithException
+             (Literal (IntLiteral (toInteger (fromInteger i `quot` fromInteger j :: Int))))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.remInt#) $ \case
@@ -146,9 +147,10 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemInt#) $ \case
       PrimStepContext{..} | Just (i,j) <- intLiterals args
-        -> let (q,r) = quotRem i j
-           in  reduce . catchDivByZero $
-                 mkResultTuple [integerToIntLiteral q, integerToIntLiteral r]
+        -> let (q,r) = quotRem (fromInteger i :: Int) (fromInteger j)
+           in  reduce . catchArithException $ mkResultTuple
+                 [ Literal (IntLiteral (toInteger q))
+                 , Literal (IntLiteral (toInteger r)) ]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.andI#) $ \case

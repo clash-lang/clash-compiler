@@ -299,6 +299,8 @@ test-suite unittests
                       text
 
   Other-Modules:      Clash.Tests.GHC.Evaluator.Primitive
+                      Clash.Tests.GHC.Evaluator.Primitives.GHC.Base
+                      Clash.Tests.GHC.Evaluator.Primitives.GHC.Classes
                       Clash.Tests.GHC.Evaluator.Primitives.GHC.Num
                       Clash.Tests.GHC.Evaluator.Primitives.GHC.Num.Integer
                       Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim
