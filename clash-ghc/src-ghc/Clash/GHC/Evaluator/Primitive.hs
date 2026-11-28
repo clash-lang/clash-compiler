@@ -28,7 +28,6 @@ import Clash.Core.HasType (applyTypeToArgs)
 import           Clash.Core.Literal  (Literal (..))
 import Clash.Core.Term (PrimInfo (..), Term (..))
 import Clash.Core.Util (undefinedPrims, undefinedXPrims)
-import Clash.Util (curLoc)
 
 import qualified Clash.Normalize.Primitives as NP
 import qualified Clash.Sized.Internal.BitVector as BitVector
@@ -69,25 +68,21 @@ ghcPrimUnwind tcm p tys vs v [] m
               -- The above primitives are actually values, and not operations.
   = ghcUnwind (PrimVal p tys (vs ++ [v])) m tcm
   | primName p == showt 'Clash.Sized.Internal.BitVector.fromInteger#
-  = case (vs,v) of
-    ([naturalLiteral -> Just n,mask], integerLiteral -> Just i) ->
-      ghcUnwind (PrimVal p tys [Lit (NaturalLiteral n), mask, Lit (IntegerLiteral (wrapUnsigned n i))]) m tcm
-    _ -> error ($(curLoc) ++ "Internal error"  ++ show (vs,v))
+  , [naturalLiteral -> Just n, mask] <- vs
+  , Just i <- integerLiteral v
+  = ghcUnwind (PrimVal p tys [Lit (NaturalLiteral n), mask, Lit (IntegerLiteral (wrapUnsigned n i))]) m tcm
   | primName p == showt 'Clash.Sized.Internal.BitVector.fromInteger##
-  = case (vs,v) of
-    ([mask], integerLiteral -> Just i) ->
-      ghcUnwind (PrimVal p tys [mask, Lit (IntegerLiteral (wrapUnsigned 1 i))]) m tcm
-    _ -> error ($(curLoc) ++ "Internal error"  ++ show (vs,v))
+  , [mask] <- vs
+  , Just i <- integerLiteral v
+  = ghcUnwind (PrimVal p tys [mask, Lit (IntegerLiteral (wrapUnsigned 1 i))]) m tcm
   | primName p == showt 'Clash.Sized.Internal.Signed.fromInteger#
-  = case (vs,v) of
-    ([naturalLiteral -> Just n],integerLiteral -> Just i) ->
-      ghcUnwind (PrimVal p tys [Lit (NaturalLiteral n), Lit (IntegerLiteral (wrapSigned n i))]) m tcm
-    _ -> error ($(curLoc) ++ "Internal error"  ++ show (vs,v))
+  , [naturalLiteral -> Just n] <- vs
+  , Just i <- integerLiteral v
+  = ghcUnwind (PrimVal p tys [Lit (NaturalLiteral n), Lit (IntegerLiteral (wrapSigned n i))]) m tcm
   | primName p == showt 'Clash.Sized.Internal.Unsigned.fromInteger#
-  = case (vs,v) of
-    ([naturalLiteral -> Just n],integerLiteral -> Just i) ->
-      ghcUnwind (PrimVal p tys [Lit (NaturalLiteral n), Lit (IntegerLiteral (wrapUnsigned n i))]) m tcm
-    _ -> error ($(curLoc) ++ "Internal error"  ++ show (vs,v))
+  , [naturalLiteral -> Just n] <- vs
+  , Just i <- integerLiteral v
+  = ghcUnwind (PrimVal p tys [Lit (NaturalLiteral n), Lit (IntegerLiteral (wrapUnsigned n i))]) m tcm
   | isUndefinedPrimVal v
   = let tyArgs = map Right tys
         tmArgs = map (Left . valToTerm) (vs ++ [v])
