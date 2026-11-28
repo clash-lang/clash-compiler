@@ -210,7 +210,7 @@ library
 
   Exposed-Modules:    Clash.Main
 
-                      -- exposed for use by the benchmarks
+                      -- exposed for use by the benchmarks and the unit tests
                       Clash.GHC.Evaluator
                       Clash.GHC.Evaluator.Primitive
                       Clash.GHC.GenerateBindings
@@ -278,3 +278,23 @@ library
     Other-Modules:    Clash.GHCi.UI.Print
                       Clash.GHC.Driver.Session.Lint
                       Clash.GHC.Driver.Session.Mode
+
+test-suite unittests
+  import:             common-options
+  type:               exitcode-stdio-1.0
+  main-is:            unittests.hs
+  hs-source-dirs:     tests
+  ghc-options:        -Wall -Wcompat -threaded
+
+  build-depends:      base,
+                      clash-ghc,
+                      clash-lib,
+                      containers,
+                      primitive,
+                      tasty                     >= 1.2      && < 1.6,
+                      tasty-hunit,
+                      template-haskell,
+                      text
+
+  Other-Modules:      Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim
+                      Test.Clash.GHC.Evaluator.Primitive
