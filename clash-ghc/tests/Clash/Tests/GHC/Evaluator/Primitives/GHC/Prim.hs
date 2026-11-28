@@ -22,8 +22,8 @@ import Test.Tasty.HUnit (Assertion, testCase)
 import Clash.Core.Literal (Literal (..))
 import Clash.Core.Type (Type)
 import Clash.Core.TysPrim
-  ( int16PrimTy, int32PrimTy, int8PrimTy, intPrimTy, word16PrimTy, word32PrimTy
-  , word64PrimTy, word8PrimTy, wordPrimTy )
+  ( int16PrimTy, int32PrimTy, int64PrimTy, int8PrimTy, intPrimTy, word16PrimTy
+  , word32PrimTy, word64PrimTy, word8PrimTy, wordPrimTy )
 
 import Test.Clash.GHC.Evaluator.Primitive
 
@@ -139,6 +139,34 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
       , testCase "a high word equal to the divisor gives an undefined result" $
           apply 'GHC.Exts.quotRemWord2# [word 3, word 0, word 3]
             (pair wordPrimTy)
+            ==> Undefined
+      ]
+
+  , testGroup "the quotient of minBound by -1 is undefined (#3568)"
+      [ testCase "quotInt8#" $
+          apply 'GHC.Exts.quotInt8# [int8 (-128), int8 (-1)] int8PrimTy
+            ==> Undefined
+      , testCase "quotInt16#" $
+          apply 'GHC.Exts.quotInt16# [int16 (-32768), int16 (-1)] int16PrimTy
+            ==> Undefined
+      , testCase "quotInt32#" $
+          apply 'GHC.Exts.quotInt32# [int32 (-2147483648), int32 (-1)]
+            int32PrimTy
+            ==> Undefined
+      , testCase "quotInt64#" $
+          apply 'GHC.Exts.quotInt64# [int64 minInt, int64 (-1)] int64PrimTy
+            ==> Undefined
+      , testCase "quotRemInt8#" $
+          apply 'GHC.Exts.quotRemInt8# [int8 (-128), int8 (-1)]
+            (pair int8PrimTy)
+            ==> Undefined
+      , testCase "quotRemInt16#" $
+          apply 'GHC.Exts.quotRemInt16# [int16 (-32768), int16 (-1)]
+            (pair int16PrimTy)
+            ==> Undefined
+      , testCase "quotRemInt32#" $
+          apply 'GHC.Exts.quotRemInt32# [int32 (-2147483648), int32 (-1)]
+            (pair int32PrimTy)
             ==> Undefined
       ]
   ]

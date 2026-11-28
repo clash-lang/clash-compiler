@@ -675,7 +675,7 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotInt8#) $ \case
       PrimStepContext{..} | [i, j] <- int8Literals' args
-        -> reduce $ catchDivByZero
+        -> reduce $ catchArithException
              (Literal (Int8Literal (toInteger (fromInteger i `quot` fromInteger j :: Int8))))
       _ -> Nothing
 
@@ -688,7 +688,7 @@ primitives =
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemInt8#) $ \case
       PrimStepContext{..} | [i, j] <- int8Literals' args
         -> let (q,r) = quotRem (fromInteger i :: Int8) (fromInteger j)
-           in  reduce . catchDivByZero $ mkResultTuple
+           in  reduce . catchArithException $ mkResultTuple
                  [ Literal (Int8Literal (toInteger q))
                  , Literal (Int8Literal (toInteger r)) ]
       _ -> Nothing
@@ -783,7 +783,7 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotInt16#) $ \case
       PrimStepContext{..} | [i, j] <- int16Literals' args
-        -> reduce $ catchDivByZero
+        -> reduce $ catchArithException
              (Literal (Int16Literal (toInteger (fromInteger i `quot` fromInteger j :: Int16))))
       _ -> Nothing
 
@@ -796,7 +796,7 @@ primitives =
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemInt16#) $ \case
       PrimStepContext{..} | [i, j] <- int16Literals' args
         -> let (q,r) = quotRem (fromInteger i :: Int16) (fromInteger j)
-           in  reduce . catchDivByZero $ mkResultTuple
+           in  reduce . catchArithException $ mkResultTuple
                  [ Literal (Int16Literal (toInteger q))
                  , Literal (Int16Literal (toInteger r)) ]
       _ -> Nothing
@@ -891,7 +891,7 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotInt32#) $ \case
       PrimStepContext{..} | [i, j] <- int32Literals' args
-        -> reduce $ catchDivByZero
+        -> reduce $ catchArithException
              (Literal (Int32Literal (toInteger (fromInteger i `quot` fromInteger j :: Int32))))
       _ -> Nothing
 
@@ -904,7 +904,7 @@ primitives =
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemInt32#) $ \case
       PrimStepContext{..} | [i, j] <- int32Literals' args
         -> let (q,r) = quotRem (fromInteger i :: Int32) (fromInteger j)
-           in  reduce . catchDivByZero $ mkResultTuple
+           in  reduce . catchArithException $ mkResultTuple
                  [ Literal (Int32Literal (toInteger q))
                  , Literal (Int32Literal (toInteger r)) ]
       _ -> Nothing
@@ -997,7 +997,7 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotInt64#) $ \case
       PrimStepContext{..} | [i, j] <- int64Literals' args
-        -> reduce $ catchDivByZero
+        -> reduce $ catchArithException
              (Literal (Int64Literal (toInteger (fromInteger i `quot` fromInteger j :: Int64))))
       _ -> Nothing
 
