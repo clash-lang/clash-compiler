@@ -557,7 +557,7 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.byteSwap64#) $ \case
       PrimStepContext{..} | [i] <- word64Literals' args
-        -> reduce . integerToWordLiteral . toInteger . byteSwap64 . (fromInteger :: Integer -> Word64) $ i
+        -> reduce . integerToWord64Literal . toInteger . byteSwap64 . (fromInteger :: Integer -> Word64) $ i
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.byteSwap#) $ \case
@@ -587,7 +587,7 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.bitReverse64#) $ \case
       PrimStepContext{..} | [i] <- word64Literals' args
-        -> reduce . integerToWordLiteral . toInteger . bitReverse64 . fromInteger $ i
+        -> reduce . integerToWord64Literal . toInteger . bitReverse64 . fromInteger $ i
       _ -> Nothing
 
 ------------

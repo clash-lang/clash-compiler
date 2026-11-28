@@ -18,7 +18,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase)
 
 import Clash.Core.Literal (Literal (..))
-import Clash.Core.TysPrim (intPrimTy, wordPrimTy)
+import Clash.Core.TysPrim (intPrimTy, word64PrimTy, wordPrimTy)
 
 import Test.Clash.GHC.Evaluator.Primitive
 
@@ -51,6 +51,15 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
           apply 'GHC.Exts.ctz32# [word 0x100000000] wordPrimTy ==> Value (WordLiteral 32)
       , testCase "ctz32# 0x000C0000" $
           apply 'GHC.Exts.ctz32# [word 0x000C0000] wordPrimTy ==> Value (WordLiteral 18)
+      ]
+
+  , testGroup "the result of a Word64# primitive is a Word64# literal (#3560)"
+      [ testCase "byteSwap64#" $
+          apply 'GHC.Exts.byteSwap64# [word64 1] word64PrimTy
+            ==> Value (Word64Literal 0x0100000000000000)
+      , testCase "bitReverse64#" $
+          apply 'GHC.Exts.bitReverse64# [word64 1] word64PrimTy
+            ==> Value (Word64Literal 0x8000000000000000)
       ]
   ]
  where
