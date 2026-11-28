@@ -3,10 +3,9 @@
     kind: Expression
     type: 'integerToNatural
       :: Integer -> Natural'
-    template: resize(unsigned(std_logic_vector(~ARG[0])),~SIZE[~TYPO])
+    template: resize(unsigned(std_logic_vector(abs(~ARG[0]))),~SIZE[~TYPO])
     warning: 'GHC.Num.Integer.integerToNatural: Naturals are dynamically sized in
       simulation, but fixed-length after synthesis. Use carefully.'
-    workInfo: Never
 - BlackBox:
     name: ["GHC.Num.Integer.integerToNaturalThrow", "GHC.Internal.Bignum.Integer.integerToNaturalThrow"]
     kind: Declaration

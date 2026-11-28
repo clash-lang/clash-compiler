@@ -3,10 +3,9 @@
     kind: Expression
     type: 'integerToNatural
       :: Integer -> Natural'
-    template: $unsigned(~VAR[n][0][(~SIZE[~TYPO]-1):0])
+    template: '$unsigned((~ARG[0] < ~SIZE[~TYP[0]]''sd0) ? -~ARG[0] : ~ARG[0])'
     warning: 'GHC.Num.Integer.integerToNatural: Naturals are dynamically sized in
       simulation, but fixed-length after synthesis. Use carefully.'
-    workInfo: Never
 - BlackBox:
     name: ["GHC.Num.Integer.integerToNaturalThrow", "GHC.Internal.Bignum.Integer.integerToNaturalThrow"]
     kind: Expression
