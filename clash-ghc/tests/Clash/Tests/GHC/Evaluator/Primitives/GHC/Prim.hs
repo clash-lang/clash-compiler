@@ -195,6 +195,84 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
       , testCase "a negative index gives an undefined result" $
           readWord (-1) ==> Undefined
       ]
+
+  , testGroup "writes inside a byte array (#3570)"
+      [ testCase "writeWordArray#" $
+          applyToArray 'GHC.Exts.writeWordArray#
+            [mutableWordArray [1, 2], int 1, word 7, realWorld] statePrimTy
+            ==> (State, [1, 7])
+      , testCase "setByteArray#" $
+          applyToArray 'GHC.Exts.setByteArray#
+            [mutableWordArray [1, 2], int 8, int 8, int 0, realWorld]
+            statePrimTy
+            ==> (State, [1, 0])
+      , testCase "copyByteArray#" $
+          applyToArray 'GHC.Exts.copyByteArray#
+            [wordArray [1, 2], int 8, mutableWordArray [3, 4], int 0, int 8
+            , realWorld ]
+            statePrimTy
+            ==> (State, [2, 4])
+      -- The bytes of the string become the second word, the first byte lowest.
+      , testCase "copyAddrToByteArray#" $
+          applyToArray 'GHC.Exts.copyAddrToByteArray#
+            [ string "abcdefgh", mutableWordArray [1, 2], int 8, int 8
+            , realWorld ]
+            statePrimTy
+            ==> (State, [1, 0x6867666564636261])
+      , testCase "copyAddrToByteArray# of the zero byte that ends the string" $
+          applyToArray 'GHC.Exts.copyAddrToByteArray#
+            [ string "abcdefg", mutableWordArray [1, 2], int 8, int 8
+            , realWorld ]
+            statePrimTy
+            ==> (State, [1, 0x0067666564636261])
+      , testCase "shrinkMutableByteArray#" $
+          applyToArray 'GHC.Exts.shrinkMutableByteArray#
+            [mutableWordArray [1, 2], int 8, realWorld] statePrimTy
+            ==> (State, [1])
+      ]
+
+  , testGroup "writes outside a byte array give an undefined result (#3570)"
+      [ testCase "writeWordArray# past the end" $
+          apply 'GHC.Exts.writeWordArray#
+            [mutableWordArray [1, 2], int 2, word 7, realWorld] statePrimTy
+            ==> Undefined
+      , testCase "writeWordArray# at a negative index" $
+          apply 'GHC.Exts.writeWordArray#
+            [mutableWordArray [1, 2], int (-1), word 7, realWorld] statePrimTy
+            ==> Undefined
+      , testCase "setByteArray# past the end" $
+          apply 'GHC.Exts.setByteArray#
+            [mutableWordArray [1, 2], int 8, int 9, int 0, realWorld]
+            statePrimTy
+            ==> Undefined
+      , testCase "copyByteArray# past the end of the source" $
+          apply 'GHC.Exts.copyByteArray#
+            [wordArray [1], int 0, mutableWordArray [3, 4], int 0, int 16
+            , realWorld ]
+            statePrimTy
+            ==> Undefined
+      , testCase "copyByteArray# past the end of the destination" $
+          apply 'GHC.Exts.copyByteArray#
+            [wordArray [1, 2], int 0, mutableWordArray [3], int 0, int 16
+            , realWorld ]
+            statePrimTy
+            ==> Undefined
+      , testCase "copyAddrToByteArray# past the end of the string" $
+          apply 'GHC.Exts.copyAddrToByteArray#
+            [string "abcdefg", mutableWordArray [1, 2], int 0, int 9, realWorld]
+            statePrimTy
+            ==> Undefined
+      , testCase "copyAddrToByteArray# past the end of the array" $
+          apply 'GHC.Exts.copyAddrToByteArray#
+            [string "abcdefghijklmnop", mutableWordArray [1], int 0, int 16
+            , realWorld ]
+            statePrimTy
+            ==> Undefined
+      , testCase "shrinkMutableByteArray# to a larger size" $
+          apply 'GHC.Exts.shrinkMutableByteArray#
+            [mutableWordArray [1], int 16, realWorld] statePrimTy
+            ==> Undefined
+      ]
   ]
  where
   maxInt = toInteger (maxBound :: Int)

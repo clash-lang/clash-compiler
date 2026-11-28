@@ -1903,7 +1903,10 @@ primitives =
                       svoid (setByteArray# mba off' len' c')
                       BA.unsafeFreezeByteArray (BA.MutableByteArray mba)
                ba3 = Literal (ByteArrayLiteral ba2)
-           in Just . setTerm (Prim rwTy) $ primUpdate (fromInteger ba) ba3 mach
+           in  if hasBytesAt ba1 off len then
+                 Just . setTerm (Prim rwTy) $ primUpdate (fromInteger ba) ba3 mach
+               else
+                 reduce undefinedResult
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.writeWordArray#) $ \case
@@ -1923,7 +1926,10 @@ primitives =
                       svoid (writeWordArray# mba i' w')
                       BA.unsafeFreezeByteArray (BA.MutableByteArray mba)
                ba3 = Literal (ByteArrayLiteral ba2)
-           in Just . setTerm (Prim rwTy) $ primUpdate (fromInteger ba) ba3 mach
+           in  if ba1 `hasWordAt` i then
+                 Just . setTerm (Prim rwTy) $ primUpdate (fromInteger ba) ba3 mach
+               else
+                 reduce undefinedResult
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.unsafeFreezeByteArray#) $ \case
@@ -2022,12 +2028,15 @@ primitives =
                       svoid (shrinkMutableByteArray# mba len')
                       BA.unsafeFreezeByteArray (BA.MutableByteArray mba)
                ba3 = Literal (ByteArrayLiteral ba2)
-           in Just . setTerm (Prim rwTy) $ primUpdate (fromInteger ba) ba3 mach
+           in  if hasBytesAt ba1 0 len then
+                 Just . setTerm (Prim rwTy) $ primUpdate (fromInteger ba) ba3 mach
+               else
+                 reduce undefinedResult
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.copyByteArray#) $ \case
       PrimStepContext{..}
-        | [Lit (ByteArrayLiteral (BA.ByteArray src_ba))
+        | [Lit (ByteArrayLiteral src@(BA.ByteArray src_ba))
           ,src_offV
           ,PrimVal _mbaTy _ [dst_mbaV]
           ,dst_offV, nV
@@ -2044,7 +2053,10 @@ primitives =
                       svoid (copyByteArray# src_ba src_off' dst_mba1 dst_off' n')
                       BA.unsafeFreezeByteArray (BA.MutableByteArray dst_mba1)
                ba3 = Literal (ByteArrayLiteral ba2)
-           in Just . setTerm (Prim rwTy) $ primUpdate (fromInteger dst_mba) ba3 mach
+           in  if hasBytesAt src src_off n && hasBytesAt dst_ba dst_off n then
+                 Just . setTerm (Prim rwTy) $ primUpdate (fromInteger dst_mba) ba3 mach
+               else
+                 reduce undefinedResult
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.readWordArray#) $ \case
@@ -2077,13 +2089,19 @@ primitives =
                   primLookup (fromInteger dst_mba) mach
                !(I# off') = fromInteger off
                !(I# len') = fromInteger len
-               !(BS.PS (ForeignPtr addr' _) _ _) = BS.packChars addr
+               -- A string literal ends with a zero byte, which can be copied
+               -- too.
+               src = addr ++ "\0"
+               !(BS.PS (ForeignPtr addr' _) _ _) = BS.packChars src
                ba2 = unsafeDupablePerformIO $ do
                         BA.MutableByteArray dst_mba1 <- BA.unsafeThawByteArray dst_ba
                         svoid (copyAddrToByteArray# addr' dst_mba1 off' len')
                         BA.unsafeFreezeByteArray (BA.MutableByteArray dst_mba1)
                ba3 = Literal (ByteArrayLiteral ba2)
-            in Just . setTerm (Prim rwTy) $ primUpdate (fromInteger dst_mba) ba3 mach
+           in  if len <= List.genericLength src && hasBytesAt dst_ba off len then
+                 Just . setTerm (Prim rwTy) $ primUpdate (fromInteger dst_mba) ba3 mach
+               else
+                 reduce undefinedResult
       _ -> Nothing
 
 

@@ -17,6 +17,7 @@ module Test.Clash.GHC.Evaluator.Primitive
   , Result (..)
   , apply
   , (==>)
+  , applyToArray
     -- * Arguments
   , int
   , boxedInt
@@ -44,7 +45,10 @@ module Test.Clash.GHC.Evaluator.Primitive
   ) where
 
 import qualified Data.IntMap as IntMap
-import Data.Primitive.ByteArray (byteArrayFromList)
+import Data.Maybe (fromMaybe)
+import Data.Primitive.ByteArray
+  ( byteArrayFromList, foldrByteArray, sizeofByteArray, thawByteArray
+  , unsafeFreezeByteArray )
 import qualified Data.Text as Text
 import GHC.Exts (MutableByteArray#, State#, realWorld#)
 import GHC.Float (castDoubleToWord64)
@@ -128,8 +132,37 @@ apply name arguments resultType = do
   pure (maybe NotEvaluated (toResult . mTerm) result)
 
 -- | Check that the action gives this result.
-(==>) :: IO Result -> Result -> Assertion
+(==>) :: (Eq a, Show a) => IO a -> a -> Assertion
 action ==> expected = action >>= (@?= expected)
+
+-- | Like 'apply', but also gives the words that the mutable array among the
+-- arguments holds afterwards.
+applyToArray :: TH.Name -> [Argument] -> Type -> IO (Result, [Word])
+applyToArray name arguments resultType = do
+  supply <- newSupply
+  arrays <-
+    traverse copyArray [array | Just array <- map argumentArray arguments]
+  let
+    info = primitive name (foldr (mkFunTy . argumentType) resultType arguments)
+    machine = Machine
+      { mHeapPrim = (IntMap.fromList (zip [0 ..] arrays), length arrays)
+      , mHeapGlobalBase = emptyVarEnv
+      , mHeapGlobalOverlay = emptyVarEnv
+      , mHeapGlobalDeleted = emptyVarSet
+      , mHeapLocal = emptyVarEnv
+      , mStack = []
+      , mSupply = supply
+      , mScopeNames = emptyInScopeSet
+      , mTerm = Literal (IntLiteral 0)
+      }
+    result = case reverse (map argumentValue arguments) of
+      [] -> ghcPrimStep typeConstructors False info [] [] machine
+      lastValue : others ->
+        ghcPrimUnwind typeConstructors info [] (reverse others) lastValue []
+          machine
+  pure
+    ( maybe NotEvaluated (toResult . mTerm) result
+    , arrayOf (fromMaybe machine result) )
 
 toResult :: Term -> Result
 toResult term = case collectArgs term of
@@ -139,6 +172,21 @@ toResult term = case collectArgs term of
   _ | TyApp (Prim info) _ <- term
     , primName info `elem` undefinedPrims -> Undefined
     | otherwise -> Other (showPpr term)
+
+-- | The words of the mutable array that the machine holds, if any.
+arrayOf :: Machine -> [Word]
+arrayOf machine = case IntMap.lookup 0 (fst (mHeapPrim machine)) of
+  Just (Literal (ByteArrayLiteral bytes)) -> foldrByteArray (:) [] bytes
+  _ -> []
+
+-- | A copy of an array. The evaluator writes to the array it is given, and a
+-- test must not see what another test wrote.
+copyArray :: Term -> IO Term
+copyArray term = case term of
+  Literal (ByteArrayLiteral bytes) -> do
+    copy <- thawByteArray bytes 0 (sizeofByteArray bytes)
+    Literal . ByteArrayLiteral <$> unsafeFreezeByteArray copy
+  _ -> pure term
 
 -- | A primitive with this name and type.
 primitive :: TH.Name -> Type -> PrimInfo
