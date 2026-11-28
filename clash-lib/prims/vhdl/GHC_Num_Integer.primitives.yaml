@@ -19,7 +19,6 @@
       -- integerToNaturalThrow end
     warning: 'GHC.Num.Integer.integerToNaturalThrow: Naturals are dynamically sized
       in simulation, but fixed-length after synthesis. Use carefully.'
-    workInfo: Never
 - BlackBox:
     name: ["GHC.Num.Integer.integerToNaturalClamp", "GHC.Internal.Bignum.Integer.integerToNaturalClamp"]
     kind: Declaration
@@ -32,7 +31,6 @@
       -- integerToNaturalClamp end
     warning: 'GHC.Num.Integer.integerToNaturalClamp: Naturals are dynamically sized
       in simulation, but fixed-length after synthesis. Use carefully.'
-    workInfo: Never
 - BlackBox:
     name: ["GHC.Num.Integer.integerToInt#", "GHC.Internal.Bignum.Integer.integerToInt#"]
     kind: Expression

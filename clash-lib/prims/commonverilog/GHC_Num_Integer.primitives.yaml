@@ -12,19 +12,17 @@
     kind: Expression
     type: 'integerToNaturalThrow
       :: Integer -> Natural'
-    template: '(~ARG[0] < ~SIZE[~TYP[0]]''d0 ? ~ERRORO: $unsigned(~VAR[n][0][(~SIZE[~TYPO]-1):0]))'
+    template: '(~ARG[0] < ~SIZE[~TYP[0]]''sd0 ? ~ERRORO: $unsigned(~VAR[n][0][(~SIZE[~TYPO]-1):0]))'
     warning: 'GHC.Num.Integer.integerToNaturalThrow: Naturals are dynamically sized
       in simulation, but fixed-length after synthesis. Use carefully.'
-    workInfo: Never
 - BlackBox:
     name: ["GHC.Num.Integer.integerToNaturalClamp", "GHC.Internal.Bignum.Integer.integerToNaturalClamp"]
     kind: Expression
     type: 'integerToNatural
       :: Integer -> Natural'
-    template: '(~ARG[0] < ~SIZE[~TYP[0]]''d0 ? ~SIZE[~TYPO]''d0 : $unsigned(~VAR[n][0][(~SIZE[~TYPO]-1):0]))'
+    template: '(~ARG[0] < ~SIZE[~TYP[0]]''sd0 ? ~SIZE[~TYPO]''d0 : $unsigned(~VAR[n][0][(~SIZE[~TYPO]-1):0]))'
     warning: 'GHC.Num.Integer.integerToNaturalClamp: Naturals are dynamically sized
       in simulation, but fixed-length after synthesis. Use carefully.'
-    workInfo: Never
 - BlackBox:
     name: ["GHC.Num.Integer.integerToInt#", "GHC.Internal.Bignum.Integer.integerToInt#"]
     kind: Declaration
