@@ -27,4 +27,14 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Num"
       apply 'GHC.Num.Natural.naturalQuotRem# [natural 5, natural 0]
         (unboxedTuple [naturalPrimTy, naturalPrimTy])
         ==> Undefined
+
+  , testGroup "a zero divisor gives an undefined result (#3567)"
+      [ testCase "naturalQuot" $
+          apply 'GHC.Num.Natural.naturalQuot [natural 5, natural 0]
+            naturalPrimTy
+            ==> Undefined
+      , testCase "naturalRem" $
+          apply 'GHC.Num.Natural.naturalRem [natural 5, natural 0] naturalPrimTy
+            ==> Undefined
+      ]
   ]

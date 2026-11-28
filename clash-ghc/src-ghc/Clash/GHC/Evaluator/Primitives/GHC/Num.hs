@@ -109,7 +109,7 @@ primitives =
         | Just (i,j) <- naturalLiterals args
         ->
          let nTy = snd (splitFunForallTy ty) in
-         reduce (checkNaturalRange2 nTy i j quot)
+         reduce (catchDivByZero (checkNaturalRange2 nTy i j quot))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Num.naturalRem) $ \case
@@ -117,7 +117,7 @@ primitives =
         | Just (i,j) <- naturalLiterals args
         ->
          let nTy = snd (splitFunForallTy ty) in
-         reduce (checkNaturalRange2 nTy i j rem)
+         reduce (catchDivByZero (checkNaturalRange2 nTy i j rem))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Num.naturalQuotRem#) $ \case
