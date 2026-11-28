@@ -61,6 +61,10 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
           apply 'GHC.Exts.bitReverse64# [word64 1] word64PrimTy
             ==> Value (Word64Literal 0x8000000000000000)
       ]
+
+  , testCase "uncheckedShiftL# drops the bits it shifts out (#3561)" $
+      apply 'GHC.Exts.uncheckedShiftL# [word 2, int 63] wordPrimTy
+        ==> Value (WordLiteral 0)
   ]
  where
   maxInt = toInteger (maxBound :: Int)

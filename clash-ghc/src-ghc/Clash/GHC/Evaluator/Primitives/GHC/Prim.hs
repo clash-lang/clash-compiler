@@ -423,7 +423,7 @@ primitives =
         | [ Lit (WordLiteral w)
           , Lit (IntLiteral  i)
           ] <- args
-        -> reduce (Literal (WordLiteral (w `shiftL` fromInteger i)))
+        -> reduce (integerToWordLiteral (w `shiftL` fromInteger i))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.uncheckedShiftRL#) $ \case
