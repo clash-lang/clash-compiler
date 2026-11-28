@@ -146,14 +146,9 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemInt#) $ \case
       PrimStepContext{..} | Just (i,j) <- intLiterals args
-        -> let (_,tyView -> TyConApp tupTcNm tyArgs) = splitFunForallTy ty
-               (Just tupTc) = UniqMap.lookup tupTcNm tcm
-               [tupDc] = tyConDataCons tupTc
-               (q,r)   = quotRem i j
-               ret     = mkApps (Data tupDc) (map Right tyArgs ++
-                        [Left $ catchDivByZero (integerToIntLiteral q)
-                        ,Left $ catchDivByZero (integerToIntLiteral r)])
-           in  reduce ret
+        -> let (q,r) = quotRem i j
+           in  reduce . catchDivByZero $
+                 mkResultTuple [integerToIntLiteral q, integerToIntLiteral r]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.andI#) $ \case
@@ -375,14 +370,9 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemWord#) $ \case
       PrimStepContext{..} | Just (i,j) <- wordLiterals args
-        -> let (_,tyView -> TyConApp tupTcNm tyArgs) = splitFunForallTy ty
-               (Just tupTc) = UniqMap.lookup tupTcNm tcm
-               [tupDc] = tyConDataCons tupTc
-               (q,r)   = quotRem i j
-               ret     = mkApps (Data tupDc) (map Right tyArgs ++
-                        [Left $ catchDivByZero (integerToWordLiteral q)
-                        ,Left $ catchDivByZero (integerToWordLiteral r)])
-           in  reduce ret
+        -> let (q,r) = quotRem i j
+           in  reduce . catchDivByZero $
+                 mkResultTuple [integerToWordLiteral q, integerToWordLiteral r]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemWord2#) $ \case
@@ -695,15 +685,11 @@ primitives =
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemInt8#) $ \case
-      PrimStepContext{..}
-        | [i, j] <- int8Literals' args
-        , (_,tyView -> TyConApp tupTcNm tyArgs) <- splitFunForallTy ty
-        , (Just tupTc) <- UniqMap.lookup tupTcNm tcm
-        , [tupDc] <- tyConDataCons tupTc
+      PrimStepContext{..} | [i, j] <- int8Literals' args
         -> let (q,r) = quotRem (fromInteger i :: Int8) (fromInteger j)
-           in reduce $ mkApps (Data tupDc) (map Right tyArgs ++
-                      [ Left $ catchDivByZero (Literal (Int8Literal (toInteger q)))
-                      , Left $ catchDivByZero (Literal (Int8Literal (toInteger r)))])
+           in  reduce . catchDivByZero $ mkResultTuple
+                 [ Literal (Int8Literal (toInteger q))
+                 , Literal (Int8Literal (toInteger r)) ]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.uncheckedShiftLInt8#) $ \case
@@ -807,15 +793,11 @@ primitives =
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemInt16#) $ \case
-      PrimStepContext{..}
-        | [i, j] <- int16Literals' args
-        , (_,tyView -> TyConApp tupTcNm tyArgs) <- splitFunForallTy ty
-        , (Just tupTc) <- UniqMap.lookup tupTcNm tcm
-        , [tupDc] <- tyConDataCons tupTc
+      PrimStepContext{..} | [i, j] <- int16Literals' args
         -> let (q,r) = quotRem (fromInteger i :: Int16) (fromInteger j)
-           in reduce $ mkApps (Data tupDc) (map Right tyArgs ++
-                      [ Left $ catchDivByZero (Literal (Int16Literal (toInteger q)))
-                      , Left $ catchDivByZero (Literal (Int16Literal (toInteger r)))])
+           in  reduce . catchDivByZero $ mkResultTuple
+                 [ Literal (Int16Literal (toInteger q))
+                 , Literal (Int16Literal (toInteger r)) ]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.uncheckedShiftLInt16#) $ \case
@@ -919,15 +901,11 @@ primitives =
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemInt32#) $ \case
-      PrimStepContext{..}
-        | [i, j] <- int32Literals' args
-        , (_,tyView -> TyConApp tupTcNm tyArgs) <- splitFunForallTy ty
-        , (Just tupTc) <- UniqMap.lookup tupTcNm tcm
-        , [tupDc] <- tyConDataCons tupTc
+      PrimStepContext{..} | [i, j] <- int32Literals' args
         -> let (q,r) = quotRem (fromInteger i :: Int32) (fromInteger j)
-           in reduce $ mkApps (Data tupDc) (map Right tyArgs ++
-                      [ Left $ catchDivByZero (Literal (Int32Literal (toInteger q)))
-                      , Left $ catchDivByZero (Literal (Int32Literal (toInteger r)))])
+           in  reduce . catchDivByZero $ mkResultTuple
+                 [ Literal (Int32Literal (toInteger q))
+                 , Literal (Int32Literal (toInteger r)) ]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.uncheckedShiftLInt32#) $ \case
@@ -1123,15 +1101,11 @@ primitives =
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemWord8#) $ \case
-      PrimStepContext{..}
-        | [i, j] <- word8Literals' args
-        , (_,tyView -> TyConApp tupTcNm tyArgs) <- splitFunForallTy ty
-        , (Just tupTc) <- UniqMap.lookup tupTcNm tcm
-        , [tupDc] <- tyConDataCons tupTc
+      PrimStepContext{..} | [i, j] <- word8Literals' args
         -> let (q,r) = quotRem (fromInteger i :: Word8) (fromInteger j)
-           in reduce $ mkApps (Data tupDc) (map Right tyArgs ++
-                      [ Left $ catchDivByZero (Literal (Word8Literal (toInteger q)))
-                      , Left $ catchDivByZero (Literal (Word8Literal (toInteger r)))])
+           in  reduce . catchDivByZero $ mkResultTuple
+                 [ Literal (Word8Literal (toInteger q))
+                 , Literal (Word8Literal (toInteger r)) ]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.andWord8#) $ \case
@@ -1245,15 +1219,11 @@ primitives =
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemWord16#) $ \case
-      PrimStepContext{..}
-        | [i, j] <- word16Literals' args
-        , (_,tyView -> TyConApp tupTcNm tyArgs) <- splitFunForallTy ty
-        , (Just tupTc) <- UniqMap.lookup tupTcNm tcm
-        , [tupDc] <- tyConDataCons tupTc
+      PrimStepContext{..} | [i, j] <- word16Literals' args
         -> let (q,r) = quotRem (fromInteger i :: Word16) (fromInteger j)
-           in reduce $ mkApps (Data tupDc) (map Right tyArgs ++
-                      [ Left $ catchDivByZero (Literal (Word16Literal (toInteger q)))
-                      , Left $ catchDivByZero (Literal (Word16Literal (toInteger r)))])
+           in  reduce . catchDivByZero $ mkResultTuple
+                 [ Literal (Word16Literal (toInteger q))
+                 , Literal (Word16Literal (toInteger r)) ]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.andWord16#) $ \case
@@ -1367,15 +1337,11 @@ primitives =
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.quotRemWord32#) $ \case
-      PrimStepContext{..}
-        | [i, j] <- word32Literals' args
-        , (_,tyView -> TyConApp tupTcNm tyArgs) <- splitFunForallTy ty
-        , (Just tupTc) <- UniqMap.lookup tupTcNm tcm
-        , [tupDc] <- tyConDataCons tupTc
+      PrimStepContext{..} | [i, j] <- word32Literals' args
         -> let (q,r) = quotRem (fromInteger i :: Word32) (fromInteger j)
-           in reduce $ mkApps (Data tupDc) (map Right tyArgs ++
-                      [ Left $ catchDivByZero (Literal (Word32Literal (toInteger q)))
-                      , Left $ catchDivByZero (Literal (Word32Literal (toInteger r)))])
+           in  reduce . catchDivByZero $ mkResultTuple
+                 [ Literal (Word32Literal (toInteger q))
+                 , Literal (Word32Literal (toInteger r)) ]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Prim.andWord32#) $ \case

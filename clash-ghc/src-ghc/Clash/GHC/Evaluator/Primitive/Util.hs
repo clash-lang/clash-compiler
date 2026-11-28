@@ -127,9 +127,14 @@ data PrimStepContext = PrimStepContext
   , reduceWith :: Machine -> Term -> Maybe Machine
   , reduceWHNF :: Term -> Maybe Machine
   , reduceWHNF' :: Machine -> Term -> Maybe Machine
+  , mkResultTuple :: [Term] -> Term
+  -- ^ Build result tuple, if applicable
   , catchDivByZero :: Term -> Term
+  -- ^ Give an undefined result if forcing the term throws 'DivideByZero'.
   , catchErrorCall :: Term -> Term
+  -- ^ Like 'catchDivByZero', for any 'ErrorCall'.
   , catchArithException :: Term -> Term
+  -- ^ Like 'catchDivByZero', for any 'ArithException'.
   }
 
 mkPrimStepContext :: TyConMap -> Bool -> PrimInfo -> [Type] -> [Value] -> Machine
@@ -199,6 +204,12 @@ mkPrimStepContext tcm isSubj pInfo tys args mach = PrimStepContext{..}
         msg e = unlines ["Warning: caught exception: \"" ++ show e ++ "\" while trying to evaluate: "
                         , showPpr (mkApps (Prim pInfo) (map (Left . valToTerm) args))
                         ]
+
+    mkResultTuple fields =
+      let TyConApp tupTcNm tyArgs = tyView (getResultTy tcm ty tys)
+          Just tupTc = UniqMap.lookup tupTcNm tcm
+          [tupDc] = tyConDataCons tupTc
+      in  mkApps (Data tupDc) (map Right tyArgs ++ map Left fields)
 
     catchDivByZero = makeUndefinedIf (==DivideByZero)
 

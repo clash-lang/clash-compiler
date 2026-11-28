@@ -291,6 +291,7 @@ test-suite unittests
                       clash-lib,
                       clash-prelude,
                       containers,
+                      ghc-bignum,
                       primitive,
                       tasty                     >= 1.2      && < 1.6,
                       tasty-hunit,
@@ -298,5 +299,7 @@ test-suite unittests
                       text
 
   Other-Modules:      Clash.Tests.GHC.Evaluator.Primitive
+                      Clash.Tests.GHC.Evaluator.Primitives.GHC.Num
+                      Clash.Tests.GHC.Evaluator.Primitives.GHC.Num.Integer
                       Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim
                       Test.Clash.GHC.Evaluator.Primitive

@@ -20,7 +20,10 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, testCase)
 
 import Clash.Core.Literal (Literal (..))
-import Clash.Core.TysPrim (intPrimTy, word64PrimTy, wordPrimTy)
+import Clash.Core.Type (Type)
+import Clash.Core.TysPrim
+  ( int16PrimTy, int32PrimTy, int8PrimTy, intPrimTy, word16PrimTy, word32PrimTy
+  , word64PrimTy, word8PrimTy, wordPrimTy )
 
 import Test.Clash.GHC.Evaluator.Primitive
 
@@ -88,10 +91,47 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Prim"
       , testCase "uncheckedShiftRL# by 64" $
           wordShift 'GHC.Exts.uncheckedShiftRL# GHC.Exts.uncheckedShiftRL# 64
       ]
+
+  , testCase "quotRemInt8# gives the quotient and the remainder" $
+      apply 'GHC.Exts.quotRemInt8# [int8 (-7), int8 2] (pair int8PrimTy)
+        ==> Constructor [Value (Int8Literal (-3)), Value (Int8Literal (-1))]
+
+  , testGroup "a quotRem by zero is undefined as a whole (#3564)"
+      [ testCase "quotRemInt#" $
+          apply 'GHC.Exts.quotRemInt# [int 5, int 0] (pair intPrimTy)
+            ==> Undefined
+      , testCase "quotRemInt8#" $
+          apply 'GHC.Exts.quotRemInt8# [int8 5, int8 0] (pair int8PrimTy)
+            ==> Undefined
+      , testCase "quotRemInt16#" $
+          apply 'GHC.Exts.quotRemInt16# [int16 5, int16 0] (pair int16PrimTy)
+            ==> Undefined
+      , testCase "quotRemInt32#" $
+          apply 'GHC.Exts.quotRemInt32# [int32 5, int32 0] (pair int32PrimTy)
+            ==> Undefined
+      , testCase "quotRemWord#" $
+          apply 'GHC.Exts.quotRemWord# [word 5, word 0] (pair wordPrimTy)
+            ==> Undefined
+      , testCase "quotRemWord8#" $
+          apply 'GHC.Exts.quotRemWord8# [word8 5, word8 0] (pair word8PrimTy)
+            ==> Undefined
+      , testCase "quotRemWord16#" $
+          apply 'GHC.Exts.quotRemWord16# [word16 5, word16 0]
+            (pair word16PrimTy)
+            ==> Undefined
+      , testCase "quotRemWord32#" $
+          apply 'GHC.Exts.quotRemWord32# [word32 5, word32 0]
+            (pair word32PrimTy)
+            ==> Undefined
+      ]
   ]
  where
   maxInt = toInteger (maxBound :: Int)
   minInt = toInteger (minBound :: Int)
+
+-- | The type of an unboxed pair with two fields of this type.
+pair :: Type -> Type
+pair ty = unboxedTuple [ty, ty]
 
 -- | Check that the evaluator shifts 5 by the amount like the primitive does.
 intShift :: TH.Name -> (Int# -> Int# -> Int#) -> Int -> Assertion
