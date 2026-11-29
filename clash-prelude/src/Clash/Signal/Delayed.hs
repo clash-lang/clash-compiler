@@ -69,7 +69,7 @@ import           Clash.XException              (NFDataX)
 >>> let countingSignals = Clash.Prelude.repeat (dfromList [0..]) :: Vec 4 (DSignal dom 0 Int)
 -}
 
--- | Delay a 'DSignal' for @d@ periods.
+-- | Delay a 'DSignal' for @d@ cycles.
 --
 -- @
 -- delay3
@@ -91,7 +91,7 @@ delayed
   -> DSignal dom (n + d) a
 delayed = hideClockResetEnable E.delayed
 
-{- | Delay a 'DSignal' for @d@ periods, where @d@ is derived from the context.
+{- | Delay a 'DSignal' for @d@ cycles, where @d@ is derived from the context.
 
 @
 delay2

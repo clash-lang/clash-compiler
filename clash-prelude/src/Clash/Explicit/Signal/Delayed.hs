@@ -91,7 +91,7 @@ let mac :: Clock System
 -}
 
 -- TODO: Reimplement with dtfold
--- | Delay a 'DSignal' for @d@ periods.
+-- | Delay a 'DSignal' for @d@ cycles.
 --
 -- @
 -- delay3
@@ -127,7 +127,7 @@ delayed clk rst en m ds = coerce (delaySignal (coerce ds))
                r      = register clk rst en m (bundle r')
            in  head o
 
--- | Delay a 'DSignal' for @d@ periods, where @d@ is derived from the
+-- | Delay a 'DSignal' for @d@ cycles, where @d@ is derived from the
 -- context.
 --
 -- @
