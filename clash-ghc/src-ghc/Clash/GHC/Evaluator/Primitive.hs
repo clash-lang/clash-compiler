@@ -60,6 +60,7 @@ ghcPrimUnwind :: PrimUnwind
 ghcPrimUnwind tcm p tys vs v [] m
   | primName p `elem` [ showt 'Clash.Sized.Internal.Index.fromInteger#
                        , showt 'GHC.CString.unpackCString#
+                       , showt 'GHC.CString.unpackCStringUtf8#
                        , showt 'NP.removedArg
                        , showt ''MutableByteArray#
                        , showt 'NP.undefined

@@ -16,12 +16,14 @@ module Test.Clash.GHC.Evaluator.Primitive
     Argument
   , Result (..)
   , apply
-  , (==>)
   , applyToArray
+  , evaluate
+  , (==>)
     -- * Arguments
   , int
   , boxedInt
   , boxedString
+  , boxedStringUtf8
   , emptyString
   , int8
   , int16
@@ -53,19 +55,22 @@ import Data.Primitive.ByteArray
   ( byteArrayFromList, foldrByteArray, sizeofByteArray, thawByteArray
   , unsafeFreezeByteArray )
 import qualified Data.Text as Text
-import GHC.Exts (MutableByteArray#, State#, realWorld#, unpackCString#)
+import GHC.Exts
+  ( MutableByteArray#, State#, realWorld#, unpackCString#, unpackCStringUtf8# )
 import GHC.Float (castDoubleToWord64)
 import qualified Language.Haskell.TH as TH
 import Test.Tasty.HUnit (Assertion, (@?=))
 
 import Clash.Core.DataCon (DataCon (..), DcStrictness (Lazy))
-import Clash.Core.Evaluator.Types (Machine (..), Value (DC, Lit, PrimVal))
+import Clash.Core.Evaluator.Types
+  (Machine (..), Value (DC, Lit, PrimVal), valToTerm, whnf)
 import Clash.Core.Literal (Literal (..))
 import Clash.Core.Name (mkUnsafeSystemName)
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
   ( IsMultiPrim (SingleResult), PrimInfo (..), PrimUnfolding (NoUnfolding)
-  , Term (Data, Literal, Prim, TyApp), WorkInfo (WorkNever), collectArgs )
+  , Term (Data, Literal, Prim, TyApp), WorkInfo (WorkNever), collectArgs
+  , mkApps )
 import Clash.Core.TyCon
   (AlgTyConRhs (DataTyCon), TyCon (..), TyConMap, tyConDataCons)
 import Clash.Core.Type (Type, mkFunTy, mkTyConApp)
@@ -81,6 +86,7 @@ import qualified Clash.Normalize.Primitives as NP
 import Clash.Unique (Unique)
 import Clash.Util.Supply (newSupply)
 
+import Clash.GHC.Evaluator (evaluator)
 import Clash.GHC.Evaluator.Primitive (ghcPrimStep, ghcPrimUnwind)
 
 -- | An argument of a primitive.
@@ -112,54 +118,17 @@ data Result
 --
 -- The primitive is given as a Template Haskell name, e.g. @'GHC.Exts.ctz#@.
 apply :: TH.Name -> [Argument] -> Type -> IO Result
-apply name arguments resultType = do
-  supply <- newSupply
-  let
-    info = primitive name (foldr (mkFunTy . argumentType) resultType arguments)
-    arrays = [array | Just array <- map argumentArray arguments]
-    machine = Machine
-      { mHeapPrim = (IntMap.fromList (zip [0 ..] arrays), length arrays)
-      , mHeapGlobalBase = emptyVarEnv
-      , mHeapGlobalOverlay = emptyVarEnv
-      , mHeapGlobalDeleted = emptyVarSet
-      , mHeapLocal = emptyVarEnv
-      , mStack = []
-      , mSupply = supply
-      , mScopeNames = emptyInScopeSet
-      , mTerm = Literal (IntLiteral 0)
-      }
-    -- Like the evaluator, hand the last argument to 'ghcPrimUnwind'.
-    result = case reverse (map argumentValue arguments) of
-      [] -> ghcPrimStep typeConstructors False info [] [] machine
-      lastValue : others ->
-        ghcPrimUnwind typeConstructors info [] (reverse others) lastValue []
-          machine
-  pure (maybe NotEvaluated (toResult . mTerm) result)
-
--- | Check that the action gives this result.
-(==>) :: (Eq a, Show a) => IO a -> a -> Assertion
-action ==> expected = action >>= (@?= expected)
+apply name arguments resultType =
+  fst <$> applyToArray name arguments resultType
 
 -- | Like 'apply', but also gives the words that the mutable array among the
 -- arguments holds afterwards.
 applyToArray :: TH.Name -> [Argument] -> Type -> IO (Result, [Word])
 applyToArray name arguments resultType = do
-  supply <- newSupply
-  arrays <-
-    traverse copyArray [array | Just array <- map argumentArray arguments]
+  machine <- machineFor arguments
   let
-    info = primitive name (foldr (mkFunTy . argumentType) resultType arguments)
-    machine = Machine
-      { mHeapPrim = (IntMap.fromList (zip [0 ..] arrays), length arrays)
-      , mHeapGlobalBase = emptyVarEnv
-      , mHeapGlobalOverlay = emptyVarEnv
-      , mHeapGlobalDeleted = emptyVarSet
-      , mHeapLocal = emptyVarEnv
-      , mStack = []
-      , mSupply = supply
-      , mScopeNames = emptyInScopeSet
-      , mTerm = Literal (IntLiteral 0)
-      }
+    info = primitiveFor name arguments resultType
+    -- Like the evaluator, hand the last argument to 'ghcPrimUnwind'.
     result = case reverse (map argumentValue arguments) of
       [] -> ghcPrimStep typeConstructors False info [] [] machine
       lastValue : others ->
@@ -168,6 +137,44 @@ applyToArray name arguments resultType = do
   pure
     ( maybe NotEvaluated (toResult . mTerm) result
     , arrayOf (fromMaybe machine result) )
+
+-- | Evaluate a primitive applied to arguments. Unlike 'apply' this starts
+-- from the term, so the evaluator first has to evaluate the arguments.
+evaluate :: TH.Name -> [Argument] -> Type -> IO Result
+evaluate name arguments resultType = do
+  machine <- machineFor arguments
+  let
+    term = mkApps (Prim (primitiveFor name arguments resultType))
+      (map (Left . valToTerm . argumentValue) arguments)
+  pure . toResult . mTerm $
+    whnf evaluator typeConstructors False machine{mTerm = term}
+
+-- | A machine that holds the arrays of these arguments, and nothing else.
+machineFor :: [Argument] -> IO Machine
+machineFor arguments = do
+  supply <- newSupply
+  arrays <-
+    traverse copyArray [array | Just array <- map argumentArray arguments]
+  pure Machine
+    { mHeapPrim = (IntMap.fromList (zip [0 ..] arrays), length arrays)
+    , mHeapGlobalBase = emptyVarEnv
+    , mHeapGlobalOverlay = emptyVarEnv
+    , mHeapGlobalDeleted = emptyVarSet
+    , mHeapLocal = emptyVarEnv
+    , mStack = []
+    , mSupply = supply
+    , mScopeNames = emptyInScopeSet
+    , mTerm = Literal (IntLiteral 0)
+    }
+
+-- | The primitive with this name that takes these arguments.
+primitiveFor :: TH.Name -> [Argument] -> Type -> PrimInfo
+primitiveFor name arguments resultType =
+  primitive name (foldr (mkFunTy . argumentType) resultType arguments)
+
+-- | Check that the action gives this result.
+(==>) :: (Eq a, Show a) => IO a -> a -> Assertion
+action ==> expected = action >>= (@?= expected)
 
 toResult :: Term -> Result
 toResult term = case collectArgs term of
@@ -234,11 +241,20 @@ boxedInt i = Argument
 -- | A 'String' that is a literal in the source code: GHC writes it as
 -- @unpackCString#@ applied to that literal.
 boxedString :: String -> Argument
-boxedString s = Argument
+boxedString = stringLiteral 'unpackCString#
+
+-- | A 'String' literal with characters outside ASCII: GHC writes it as
+-- @unpackCStringUtf8#@ applied to the UTF-8 bytes of the string. This takes
+-- those bytes.
+boxedStringUtf8 :: String -> Argument
+boxedStringUtf8 = stringLiteral 'unpackCStringUtf8#
+
+stringLiteral :: TH.Name -> String -> Argument
+stringLiteral unpack bytes = Argument
   { argumentType = stringTy
   , argumentValue =
-      PrimVal (primitive 'unpackCString# (mkFunTy stringPrimTy stringTy)) []
-        [Lit (StringLiteral s)]
+      PrimVal (primitive unpack (mkFunTy stringPrimTy stringTy)) []
+        [Lit (StringLiteral bytes)]
   , argumentArray = Nothing
   }
 

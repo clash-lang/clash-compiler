@@ -43,6 +43,24 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Base"
           apply 'GHC.Base.eqString [boxedString "", emptyString] boolTy
             ==> Boolean True
       ]
+
+  , testGroup "eqString of literals that are not ASCII (#3575)"
+      [ testCase "equal" $
+          evaluate 'GHC.Base.eqString
+            [boxedStringUtf8 cafe, boxedStringUtf8 cafe] boolTy
+            ==> Boolean True
+      , testCase "not equal" $
+          evaluate 'GHC.Base.eqString [boxedStringUtf8 cafe, boxedString "cafe"]
+            boolTy
+            ==> Boolean False
+      -- 'boxedString' takes a byte for each character, so "é" is one byte.
+      , testCase "equal to the same characters in another encoding" $
+          evaluate 'GHC.Base.eqString
+            [boxedStringUtf8 cafe, boxedString "caf\233"] boolTy
+            ==> Boolean True
+      ]
   ]
  where
   minInt = toInteger (minBound :: Int)
+  -- The UTF-8 bytes of "café".
+  cafe = "caf\195\169"
