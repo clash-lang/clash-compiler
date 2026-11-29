@@ -28,6 +28,21 @@ tests = testGroup "Clash.Tests.GHC.Evaluator.Primitives.GHC.Base"
           apply 'GHC.Base.divInt [boxedInt minInt, boxedInt (-1)] boxedIntTy
             ==> Undefined
       ]
+
+  , testGroup "eqString of the empty string (#3574)"
+      [ testCase "second" $
+          apply 'GHC.Base.eqString [boxedString "abc", emptyString] boolTy
+            ==> Boolean False
+      , testCase "first" $
+          apply 'GHC.Base.eqString [emptyString, boxedString "abc"] boolTy
+            ==> Boolean False
+      , testCase "both" $
+          apply 'GHC.Base.eqString [emptyString, emptyString] boolTy
+            ==> Boolean True
+      , testCase "equal to an empty literal" $
+          apply 'GHC.Base.eqString [boxedString "", emptyString] boolTy
+            ==> Boolean True
+      ]
   ]
  where
   minInt = toInteger (minBound :: Int)

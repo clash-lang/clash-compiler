@@ -15,8 +15,10 @@ module Clash.GHC.Evaluator.Primitives.GHC.Base
   ( primitives
   ) where
 
+import           Data.Either         (lefts)
 import           Data.Text           (Text)
 
+import           Clash.Core.DataCon  (DataCon (dcTag))
 import           Clash.Core.Evaluator.Types
 import           Clash.Core.Literal  (Literal (..))
 import Clash.Core.Term (Term (..))
@@ -30,11 +32,15 @@ primitives :: [(Text, PrimStep)]
 primitives =
   [ primStepEntry $(textNameLit 'GHC.Base.eqString) $ \case
       PrimStepContext{..}
-        | [PrimVal _ _ [Lit (StringLiteral s1)]
-          ,PrimVal _ _ [Lit (StringLiteral s2)]
-          ] <- args
+        | [string -> Just s1, string -> Just s2] <- args
         -> reduce (boolToBoolLiteral tcm ty (s1 == s2))
-        | otherwise -> error (show args)
+        where
+          string = \case
+            PrimVal _ _ [Lit (StringLiteral s)] -> Just s
+            DC constructor fields
+              | dcTag constructor == 1, null (lefts fields) -> Just ""
+            _ -> Nothing
+      _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Base.quotInt) $ \case
       PrimStepContext{..}

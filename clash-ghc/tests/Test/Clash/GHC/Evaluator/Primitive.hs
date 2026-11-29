@@ -21,6 +21,8 @@ module Test.Clash.GHC.Evaluator.Primitive
     -- * Arguments
   , int
   , boxedInt
+  , boxedString
+  , emptyString
   , int8
   , int16
   , int32
@@ -40,6 +42,7 @@ module Test.Clash.GHC.Evaluator.Primitive
   , realWorld
     -- * Types
   , boxedIntTy
+  , boolTy
   , unboxedTuple
   , statePrimTy
   ) where
@@ -50,7 +53,7 @@ import Data.Primitive.ByteArray
   ( byteArrayFromList, foldrByteArray, sizeofByteArray, thawByteArray
   , unsafeFreezeByteArray )
 import qualified Data.Text as Text
-import GHC.Exts (MutableByteArray#, State#, realWorld#)
+import GHC.Exts (MutableByteArray#, State#, realWorld#, unpackCString#)
 import GHC.Float (castDoubleToWord64)
 import qualified Language.Haskell.TH as TH
 import Test.Tasty.HUnit (Assertion, (@?=))
@@ -63,7 +66,8 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
   ( IsMultiPrim (SingleResult), PrimInfo (..), PrimUnfolding (NoUnfolding)
   , Term (Data, Literal, Prim, TyApp), WorkInfo (WorkNever), collectArgs )
-import Clash.Core.TyCon (AlgTyConRhs (DataTyCon), TyCon (..), TyConMap)
+import Clash.Core.TyCon
+  (AlgTyConRhs (DataTyCon), TyCon (..), TyConMap, tyConDataCons)
 import Clash.Core.Type (Type, mkFunTy, mkTyConApp)
 import Clash.Core.TysPrim
   ( byteArrayPrimTy, doublePrimTy, int16PrimTy, int32PrimTy, int64PrimTy
@@ -95,6 +99,7 @@ data Result
   | Value Literal
   | Constructor [Result]
   -- ^ The fields of a data constructor, for example of an unboxed tuple.
+  | Boolean Bool
   | Undefined
   | State
   -- ^ The token that primitives with side effects take and return.
@@ -167,6 +172,9 @@ applyToArray name arguments resultType = do
 toResult :: Term -> Result
 toResult term = case collectArgs term of
   (Literal literal, []) -> Value literal
+  (Data constructor, [])
+    | constructor == constructorOf boolTyCon 1 -> Boolean False
+    | constructor == constructorOf boolTyCon 2 -> Boolean True
   (Data _, arguments) -> Constructor [toResult field | Left field <- arguments]
   (Prim info, []) | primName info == primName realWorldPrimitive -> State
   _ | TyApp (Prim info) _ <- term
@@ -220,6 +228,25 @@ boxedInt :: Integer -> Argument
 boxedInt i = Argument
   { argumentType = boxedIntTy
   , argumentValue = DC boxedIntConstructor [Left (Literal (IntLiteral i))]
+  , argumentArray = Nothing
+  }
+
+-- | A 'String' that is a literal in the source code: GHC writes it as
+-- @unpackCString#@ applied to that literal.
+boxedString :: String -> Argument
+boxedString s = Argument
+  { argumentType = stringTy
+  , argumentValue =
+      PrimVal (primitive 'unpackCString# (mkFunTy stringPrimTy stringTy)) []
+        [Lit (StringLiteral s)]
+  , argumentArray = Nothing
+  }
+
+-- | The 'String' @""@. GHC writes it as the empty list.
+emptyString :: Argument
+emptyString = Argument
+  { argumentType = stringTy
+  , argumentValue = DC (constructorOf listTyCon 1) [Right charTy]
   , argumentArray = Nothing
   }
 
@@ -286,6 +313,17 @@ unboxedTuple fields =
   mkTyConApp (tyConName (unboxedTupleTyCon (length fields)))
     (map (const liftedTypeKind) fields <> fields)
 
+-- | The type 'Bool'.
+boolTy :: Type
+boolTy = mkTyConApp (tyConName boolTyCon) []
+
+-- | The type 'String'.
+stringTy :: Type
+stringTy = mkTyConApp (tyConName listTyCon) [charTy]
+
+charTy :: Type
+charTy = standInTy 2002 ''Char
+
 -- | The type 'Int'.
 boxedIntTy :: Type
 boxedIntTy = mkTyConApp (tyConName boxedIntTyCon) []
@@ -294,30 +332,40 @@ boxedIntTy = mkTyConApp (tyConName boxedIntTyCon) []
 -- fields. The evaluator only uses it to find the data constructor.
 unboxedTupleTyCon :: Int -> TyCon
 unboxedTupleTyCon size =
-  fst (standInTyCon (fromIntegral (1000 + 10 * size)) "(#,#)" (2 * size) size)
+  standInTyCon (fromIntegral (1000 + 10 * size)) "(#,#)" (2 * size) [size]
 
--- | A stand-in for the type constructor of 'Int', and its data constructor.
-boxedIntTyCon :: TyCon
+-- | Stand-ins for the type constructors of 'Int', 'Bool' and lists.
+boxedIntTyCon, boolTyCon, listTyCon :: TyCon
+boxedIntTyCon = standInTyCon 3000 "Int" 0 [1]
+boolTyCon = standInTyCon 4000 "Bool" 0 [0, 0]
+listTyCon = standInTyCon 5000 "[]" 1 [0, 2]
+
 boxedIntConstructor :: DataCon
-(boxedIntTyCon, boxedIntConstructor) = standInTyCon 3000 "Int" 0 1
+boxedIntConstructor = constructorOf boxedIntTyCon 1
 
--- | A stand-in for a type constructor with one data constructor, with this
--- many type arguments and fields. The data constructor gets the next unique.
-standInTyCon :: Unique -> Text.Text -> Int -> Int -> (TyCon, DataCon)
-standInTyCon unique name arity fields = (tyCon, constructor)
+-- | The data constructor at this position in the definition of the type,
+-- counting from 1.
+constructorOf :: TyCon -> Int -> DataCon
+constructorOf tyCon position = tyConDataCons tyCon !! (position - 1)
+
+-- | A stand-in for a type constructor with this many type arguments. It gets
+-- one data constructor for each number of fields in the list. The data
+-- constructors get the uniques after the one of the type.
+standInTyCon :: Unique -> Text.Text -> Int -> [Int] -> TyCon
+standInTyCon unique name arity fieldCounts = tyCon
  where
   tyCon = AlgTyCon
     { tyConUniq = unique
     , tyConName = mkUnsafeSystemName name unique
     , tyConKind = liftedTypeKind
     , tyConArity = arity
-    , algTcRhs = DataTyCon [constructor]
+    , algTcRhs = DataTyCon (zipWith constructor [1 ..] fieldCounts)
     , isClassTc = False
     }
-  constructor = MkData
-    { dcName = mkUnsafeSystemName name (unique + 1)
-    , dcUniq = unique + 1
-    , dcTag = 1
+  constructor tag fields = MkData
+    { dcName = mkUnsafeSystemName name (unique + fromIntegral tag)
+    , dcUniq = unique + fromIntegral tag
+    , dcTag = tag
     , dcType = mkTyConApp (tyConName tyCon) []
     , dcUnivTyVars = []
     , dcExtTyVars = []
@@ -329,4 +377,4 @@ standInTyCon unique name arity fields = (tyCon, constructor)
 typeConstructors :: TyConMap
 typeConstructors = UniqMap.fromList
   [ (tyConName tyCon, tyCon)
-  | tyCon <- boxedIntTyCon : map unboxedTupleTyCon [2 .. 4] ]
+  | tyCon <- boxedIntTyCon : boolTyCon : map unboxedTupleTyCon [2 .. 4] ]
