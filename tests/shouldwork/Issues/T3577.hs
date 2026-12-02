@@ -1,6 +1,6 @@
 {-# LANGUAGE TemplateHaskellQuotes #-}
 
-module NonRepLazyPatternSharing where
+module T3577 where
 
 import Clash.Prelude
 
