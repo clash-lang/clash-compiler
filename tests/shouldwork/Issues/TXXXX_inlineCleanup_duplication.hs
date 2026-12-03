@@ -1,9 +1,12 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE TemplateHaskellQuotes #-}
 
+-- With -fno-local-float-out, Clash inlines 'dup' while it normalizes
+-- 'topEntity', so that the applications of 'Just' and 'bar' are let-bindings
+-- of one let-expression. Without it, Clash only inlines 'dup' when it flattens
+-- the netlist. By then the application of 'bar' is part of the application of
+-- 'Just'.
 #ifdef NO_LOCAL_FLOAT_OUT
--- With this flag Clash inlines 'dup' while it normalizes 'topEntity', so that
--- the applications of 'Just' and 'bar' are let-bindings of one let-expression.
 {-# OPTIONS_GHC -fno-local-float-out #-}
 #endif
 

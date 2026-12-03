@@ -889,7 +889,13 @@ runClashTest t3105Env = defaultMain
         , runTest "T3587" def{hdlSim=[]}
         , runTest "T3587b" def{hdlSim=[]}
         , clashTestVariants "TXXXX_inlineCleanup_duplication"
-          [ clashTestVariants "NoLocalFloatOut"
+          [ clashTestVariants "Default"
+            [ outputTest "TXXXX_inlineCleanup_duplication" def{
+                hdlTargets=[Verilog]
+              , hdlSim=[]
+              }
+            ]
+          , clashTestVariants "NoLocalFloatOut"
             [ outputTest "TXXXX_inlineCleanup_duplication" def{
                 hdlTargets=[Verilog]
               , hdlSim=[]
