@@ -516,6 +516,11 @@ runClashTest t3105Env = defaultMain
         , runTest "DivZero" def
         , runTest "LambdaDrop" def{hdlSim=[]}
         , runTest "IrrefError" def{hdlSim=[]}
+        , runTest "InlineCleanupChain" def{
+            hdlTargets=[Verilog]
+          , hdlSim=[]
+          , clashFlags=["-fclash-spec-limit=40"]
+          }
         , outputTest "NameInlining" def
         , runTest "NameInstance" def{hdlSim=[]}
         , outputTest "NameInstance" def
