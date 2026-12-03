@@ -45,6 +45,8 @@ import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad ((>=>))
 import Control.Monad.Extra (anyM)
+import Control.Monad.State.Strict (State)
+import qualified Control.Monad.State.Strict as State
 import Control.Monad.Trans.Maybe (MaybeT(..))
 import Control.Monad.Writer (lift,listen)
 import Data.Default (Default(..))
@@ -82,9 +84,10 @@ import Clash.Core.Util (isSignalType, primUCo, renameIds)
 import Clash.Core.Var (Id, Var(..), isGlobalId, isLocalId)
 import Clash.Core.VarEnv
   ( InScopeSet, VarEnv, VarSet, elemUniqInScopeSet, elemVarEnv, elemVarSet
-  , eltsVarEnv, emptyVarEnv, extendInScopeSetList, extendVarEnv
-  , foldlWithUniqueVarEnv', lookupVarEnv, lookupVarEnvDirectly, mkVarEnv, mkVarSet
-  , notElemVarSet, nullVarEnv, unionVarEnv, unionVarEnvWith, unitVarSet)
+  , eltsVarEnv, emptyVarEnv, emptyVarSet, extendInScopeSetList, extendVarEnv
+  , extendVarSet, foldlWithUniqueVarEnv', lookupVarEnv, lookupVarEnvDirectly
+  , mkVarEnv, mkVarSet, notElemVarSet, nullVarEnv, unionVarEnv, unitVarSet)
+import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Debug (trace)
 import Clash.Driver.Types (Binding(..))
 import Clash.Primitives.Types
@@ -395,12 +398,15 @@ data CleanupInline
 -- | Given a function in the desired normal form, inline all the following
 -- let-bindings:
 --
--- Let-bindings with an internal name that is only used once, where it binds:
+-- Let-bindings with an internal name, where it binds:
 --   * a primitive that will be translated to an HDL expression (as opposed to
 --     a HDL declaration)
 --   * a projection case-expression (1 alternative)
 --   * a data constructor
 --   * I/O actions
+--
+-- A let-binding that might do work is only inlined if that leaves one copy of
+-- it, see 'countCopies'.
 inlineCleanup :: Transformation
 inlineCleanup = toTransformation "inlineCleanup" (onLet 'inlineCleanupWorker)
 
@@ -413,17 +419,18 @@ inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds0) body =
   let bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
       exposed   = exposeKnownConstructors bodyFVs binds0
       binds     = Maybe.fromMaybe binds0 exposed
-  -- For all let-bindings, count the number of times they are referenced.
-  -- We only inline let-bindings which are referenced only once, otherwise
-  -- we would lose sharing.
+  -- For all let-bindings, count the copies that exist after inlining. A
+  -- let-binding that might do work is only inlined if there is one copy,
+  -- otherwise we would lose sharing.
   let is1       = extendInScopeSetList is0 (map fst binds)
       bindsFvs  = map (\(v,e) -> (v,((v,e),countFreeOccurances e))) binds
-      allOccs   = List.foldl' (unionVarEnvWith (+)) emptyVarEnv
-                $ map (snd.snd) bindsFvs
-      isInlined (v,((_,e),_)) = case cleanupInline prims bodyFVs v e of
-        AlwaysInline -> True
-        InlineWithoutCopying -> maybe False (< 2) (lookupVarEnv v allOccs)
-        NeverInline -> False
+      classes   = mkVarEnv
+                $ map (\(v,e) -> (v,cleanupInline prims bodyFVs v e)) binds
+      copies    = countCopies classes (map (\(v,(_,fvs)) -> (v,fvs)) bindsFvs)
+      isInlined (v,_) = case lookupVarEnv v classes of
+        Just AlwaysInline -> True
+        Just InlineWithoutCopying -> maybe False (< 2) (lookupVarEnv v copies)
+        _ -> False
       (il,keep) = List.partition isInlined bindsFvs
       keep'     = inlineBndrsCleanup is1 (mkVarEnv il) emptyVarEnv
                 $ map snd keep
@@ -553,6 +560,53 @@ exposeKnownConstructors bodyFVs binds
       | Just constructor <- lookupVarEnv r constructors
       -> Just (Case (mkTicks constructor ticks) ty alts)
     _ -> Nothing
+
+-- | For every let-binder that is used, the number of copies of its right-hand
+-- side that exist after 'inlineCleanup', capped at 2. A let-binder that is
+-- used once, by a let-binder that is inlined at two uses, has two copies.
+countCopies
+  :: VarEnv CleanupInline
+  -- ^ How every let-binder is treated
+  -> [(Id, VarEnv Int)]
+  -- ^ Every let-binder with the free variables of its right-hand side, and
+  -- how often each of them occurs in it
+  -> VarEnv Int
+countCopies classes binds =
+  State.execState (mapM_ (go emptyVarSet . fst) binds) emptyVarEnv
+ where
+  -- The let-binders that use a variable, and how often they do
+  users :: VarEnv [(Id, Int)]
+  users = List.foldl'
+    (\acc (user, fvs) ->
+        foldlWithUniqueVarEnv'
+          (\acc1 v n -> UniqMap.insertWith (<>) v [(user, n)] acc1) acc fvs)
+    emptyVarEnv binds
+
+  go :: VarSet -> Id -> State (VarEnv Int) (Maybe Int)
+  go visiting v
+    -- A cycle of let-binders that are inlined into each other. Count it as
+    -- copied, so that nothing is inlined on its account.
+    | v `elemVarSet` visiting = pure (Just 2)
+    | Just usedBy <- lookupVarEnv v users = do
+        done <- State.gets (lookupVarEnv v)
+        case done of
+          Just n -> pure (Just n)
+          Nothing -> do
+            ns <- mapM (copiesIn (extendVarSet visiting v)) usedBy
+            let n = min 2 (sum ns)
+            State.modify (extendVarEnv v n)
+            pure (Just n)
+    | otherwise = pure Nothing
+
+  -- The copies of a variable that one of its users accounts for
+  copiesIn visiting (user, occurrences) =
+    (occurrences *) <$> case lookupVarEnv user classes of
+      -- Inlined, or dropped if nothing uses it
+      Just AlwaysInline -> Maybe.fromMaybe 0 <$> go visiting user
+      Just InlineWithoutCopying -> go visiting user >>= \case
+        Just n | n < 2 -> pure n
+        _ -> pure 1
+      _ -> pure 1
 
 {- [Note] relation `collapseRHSNoops` and `inlineCleanup`
 The `collapseRHSNoops` transformation replaces functions/primitives that are the identity
