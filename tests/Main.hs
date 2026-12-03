@@ -888,6 +888,15 @@ runClashTest t3105Env = defaultMain
         , runTest "T3477_readback_sharing" def
         , runTest "T3587" def{hdlSim=[]}
         , runTest "T3587b" def{hdlSim=[]}
+        , clashTestVariants "T3601"
+          [ clashTestVariants "NoLocalFloatOut"
+            [ outputTest "T3601" def{
+                hdlTargets=[Verilog]
+              , hdlSim=[]
+              , clashFlags=["-DNO_LOCAL_FLOAT_OUT"]
+              }
+            ]
+          ]
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only
