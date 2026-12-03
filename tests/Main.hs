@@ -889,7 +889,13 @@ runClashTest t3105Env = defaultMain
         , runTest "T3587" def{hdlSim=[]}
         , runTest "T3587b" def{hdlSim=[]}
         , clashTestVariants "T3601"
-          [ clashTestVariants "NoLocalFloatOut"
+          [ clashTestVariants "Default"
+            [ outputTest "T3601" def{
+                hdlTargets=[Verilog]
+              , hdlSim=[]
+              }
+            ]
+          , clashTestVariants "NoLocalFloatOut"
             [ outputTest "T3601" def{
                 hdlTargets=[Verilog]
               , hdlSim=[]

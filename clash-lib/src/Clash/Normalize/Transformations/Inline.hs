@@ -99,11 +99,11 @@ import Clash.Rewrite.StrategyDSL
 import Clash.Rewrite.Types
   ( TransformContext(..), bindings, curFun, tcCache, topEntities
   , inlineConstantLimit, inlineFunctionLimit, inlineLimit
-  , inlineWFCacheLimit, primitives)
+  , inlineWFCacheLimit, primitives, workFreeBinders)
 import Clash.Rewrite.Util
   ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
   , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
-import Clash.Rewrite.WorkFree (isWorkFreeIsh)
+import Clash.Rewrite.WorkFree (isWorkFree, isWorkFreeIsh)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Normalize.Util
   ( addNewInline, alreadyInlined, isRecursiveBndr, mkInlineTick
@@ -396,7 +396,8 @@ data CleanupInline
   -- ^ Inline only if this does not copy the right-hand side, because it might
   -- do work. For example @p = x * y@ with a generated name: inlined at its
   -- only use, but kept if it is used twice, as two copies would give two
-  -- multipliers.
+  -- multipliers. The same goes for @j = Just (x * y)@, a constructor
+  -- application that holds work.
   | AlwaysInline
   -- ^ Inline at every use, because copies cost no hardware. For example
   -- @j = Just a@, or @h = case t of (a, _) -> a@, which selects part of @t@.
@@ -422,14 +423,20 @@ inlineCleanupWorker
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
 inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = do
   prims <- Lens.view primitives
+  let bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
+  bndrs <- Lens.use bindings
+  -- A constructor application can hold work, which is copied along with it
+  let classify (v,e) = case cleanupInline prims bodyFVs v e of
+        AlwaysInline | (Data _,_) <- collectArgs e -> do
+          workFree <- isWorkFree workFreeBinders bndrs e
+          pure (v,if workFree then AlwaysInline else InlineWithoutCopying)
+        inline -> pure (v,inline)
+  classes <- mkVarEnv <$> mapM classify binds
   -- For all let-bindings, count the copies that exist after inlining. A
   -- let-binding that might do work is only inlined if there is one copy,
   -- otherwise we would lose sharing.
   let is1       = extendInScopeSetList is0 (map fst binds)
       bindsFvs  = map (\(v,e) -> (v,((v,e),countFreeOccurances e))) binds
-      bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
-      classes   = mkVarEnv
-                $ map (\(v,e) -> (v,cleanupInline prims bodyFVs v e)) binds
       copies    = countCopies classes (map (\(v,(_,fvs)) -> (v,fvs)) bindsFvs)
       isInlined (v,_) = case lookupVarEnv v classes of
         Just AlwaysInline -> True
