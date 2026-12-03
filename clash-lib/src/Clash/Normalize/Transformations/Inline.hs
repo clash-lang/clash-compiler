@@ -99,11 +99,11 @@ import Clash.Rewrite.StrategyDSL
 import Clash.Rewrite.Types
   ( TransformContext(..), bindings, curFun, tcCache, topEntities
   , inlineConstantLimit, inlineFunctionLimit, inlineLimit
-  , inlineWFCacheLimit, primitives)
+  , inlineWFCacheLimit, primitives, workFreeBinders)
 import Clash.Rewrite.Util
   ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
   , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
-import Clash.Rewrite.WorkFree (isConstant, isWorkFreeIsh)
+import Clash.Rewrite.WorkFree (isConstant, isWorkFree, isWorkFreeIsh)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Normalize.Util
   ( addNewInline, alreadyInlined, isRecursiveBndr, mkInlineTick
@@ -419,13 +419,19 @@ inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds0) body =
   let bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
       exposed   = exposeKnownConstructors bodyFVs binds0
       binds     = Maybe.fromMaybe binds0 exposed
+  bndrs <- Lens.use bindings
+  -- A constructor application can hold work, which is copied along with it
+  let classify (v,e) = case cleanupInline prims bodyFVs v e of
+        AlwaysInline | (Data _,_) <- collectArgs e -> do
+          workFree <- isWorkFree workFreeBinders bndrs e
+          pure (v,if workFree then AlwaysInline else InlineWithoutCopying)
+        inline -> pure (v,inline)
+  classes <- mkVarEnv <$> mapM classify binds
   -- For all let-bindings, count the copies that exist after inlining. A
   -- let-binding that might do work is only inlined if there is one copy,
   -- otherwise we would lose sharing.
   let is1       = extendInScopeSetList is0 (map fst binds)
       bindsFvs  = map (\(v,e) -> (v,((v,e),countFreeOccurances e))) binds
-      classes   = mkVarEnv
-                $ map (\(v,e) -> (v,cleanupInline prims bodyFVs v e)) binds
       copies    = countCopies classes (map (\(v,(_,fvs)) -> (v,fvs)) bindsFvs)
       isInlined (v,_) = case lookupVarEnv v classes of
         Just AlwaysInline -> True
