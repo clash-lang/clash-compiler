@@ -72,9 +72,9 @@ import Clash.Core.Pretty (PrettyOptions(..), showPpr, showPpr')
 import Clash.Core.Subst
 import qualified Clash.Core.Term as Term
 import Clash.Core.Term
-  ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..)
-  , bindToList, collectArgs, collectArgsTicks, collectTicks, mkApps , mkTicks
-  , stripTicks)
+  ( Bind, CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
+  , WorkInfo(..), bindToList, collectArgs, collectArgsTicks, collectTicks
+  , mkApps , mkTicks, stripTicks)
 import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
 import Clash.Core.Type
   (TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
@@ -100,7 +100,7 @@ import Clash.Rewrite.Types
 import Clash.Rewrite.Util
   ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
   , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
-import Clash.Rewrite.WorkFree (isWorkFreeIsh)
+import Clash.Rewrite.WorkFree (isConstant, isWorkFreeIsh)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Normalize.Util
   ( addNewInline, alreadyInlined, isRecursiveBndr, mkInlineTick
@@ -400,8 +400,11 @@ inlineCleanup = toTransformation "inlineCleanup" (onLet 'inlineCleanupWorker)
 inlineCleanupWorker
   :: HasCallStack
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
-inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = do
+inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds0) body = do
   prims <- Lens.view primitives
+  let bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
+      exposed   = exposeKnownConstructors bodyFVs binds0
+      binds     = Maybe.fromMaybe binds0 exposed
   -- For all let-bindings, count the number of times they are referenced.
   -- We only inline let-bindings which are referenced only once, otherwise
   -- we would lose sharing.
@@ -409,13 +412,13 @@ inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = 
       bindsFvs  = map (\(v,e) -> (v,((v,e),countFreeOccurances e))) binds
       allOccs   = List.foldl' (unionVarEnvWith (+)) emptyVarEnv
                 $ map (snd.snd) bindsFvs
-      bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
       (il,keep) = List.partition (isInteresting allOccs prims bodyFVs)
                                  bindsFvs
       keep'     = inlineBndrsCleanup is1 (mkVarEnv il) emptyVarEnv
                 $ map snd keep
 
-  if | null il -> return  (Letrec binds body)
+  if | null il, Maybe.isJust exposed -> changed (Letrec binds body)
+     | null il -> return  (Letrec binds body)
      | null keep' -> changed body
      | otherwise -> changed (Letrec keep' body)
   where
@@ -500,6 +503,51 @@ inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = 
 
     isInteresting _ _ _ _ = False
 {-# SCC inlineCleanupWorker #-}
+
+-- | Give a case-expression on a variable that is bound to a constructor
+-- application that application as its subject, so that 'caseCon' can reduce
+-- it:
+--
+-- > r = (x, y)
+-- > p = case r of (a, _) -> a   -- becomes: p = case (x, y) of (a, _) -> a
+--
+-- Inlining @r@ at all its uses reduces the case-expression too, but that also
+-- copies everything that is inlined into @r@. Here only variables and
+-- constants are copied.
+--
+-- Returns 'Nothing' if there is no such case-expression.
+exposeKnownConstructors
+  :: VarSet
+  -- ^ Free variables of the body of the let-expression
+  -> [LetBinding]
+  -> Maybe [LetBinding]
+exposeKnownConstructors bodyFVs binds
+  | any Maybe.isJust exposed
+  = Just (zipWith (\(v, e) e1 -> (v, Maybe.fromMaybe e e1)) binds exposed)
+  | otherwise
+  = Nothing
+ where
+  exposed = map (expose . snd) binds
+
+  -- The constructor applications that 'inlineCleanup' inlines, as far as they
+  -- are applied to variables and constants only
+  constructors = mkVarEnv
+    [ (v, e)
+    | (v, e) <- binds
+    , nameSort (varName v) /= User
+    , v `notElemVarSet` bodyFVs
+    , (Data _, args) <- [collectArgs e]
+    , all (either (isAtom . stripTicks) (const True)) args
+    ]
+
+  isAtom e = isLocalVar e || isConstant e
+
+  expose = \case
+    Tick t e -> Tick t <$> expose e
+    Case (collectTicks -> (Var r, ticks)) ty alts
+      | Just constructor <- lookupVarEnv r constructors
+      -> Just (Case (mkTicks constructor ticks) ty alts)
+    _ -> Nothing
 
 {- [Note] relation `collapseRHSNoops` and `inlineCleanup`
 The `collapseRHSNoops` transformation replaces functions/primitives that are the identity
