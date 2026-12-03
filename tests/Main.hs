@@ -522,6 +522,7 @@ runClashTest t3105Env = defaultMain
           , clashFlags=["-fclash-spec-limit=40"]
           }
         , outputTest "InlineCleanupSharedConstructor" def{hdlTargets=[Verilog], hdlSim=[]}
+        , outputTest "InlineCleanupConstructorWithWork" def{hdlTargets=[Verilog], hdlSim=[]}
         , outputTest "NameInlining" def
         , runTest "NameInstance" def{hdlSim=[]}
         , outputTest "NameInstance" def
