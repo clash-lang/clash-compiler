@@ -58,6 +58,7 @@ import GHC.Num.Natural (Natural(NS))
 
 import GHC.Types.Basic (InlineSpec (..))
 
+import qualified Clash.Signal.Internal as Signal
 import qualified Clash.Sized.Internal.BitVector as BV (BitVector, fromInteger#)
 import qualified Clash.Sized.Internal.Index as I (Index, fromInteger#)
 import qualified Clash.Sized.Internal.Signed as S (Signed, fromInteger#)
@@ -781,6 +782,9 @@ zeroWidthTypeElem tcm ty = do
      | nameOcc tcNm == Text.showt ''U.Unsigned
      , [LitTy (NumTy 0)] <- args
      -> return (unsignedZW tcNm args)
+
+     -- ClockN wraps Proxy in Haskell but carries a clock in HDL.
+     | nameOcc tcNm == Text.showt ''Signal.ClockN -> Nothing
 
      -- Any other zero-width type should only have a single data constructor
      -- where all fields are also zero-width.

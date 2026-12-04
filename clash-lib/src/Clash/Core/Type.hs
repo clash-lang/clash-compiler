@@ -103,6 +103,10 @@ import           Clash.Core.TyCon
 import           Clash.Core.Var
 import qualified Clash.Data.UniqMap as UniqMap
 import qualified Clash.Signal.Internal as Signal
+import qualified Clash.Sized.Internal.BitVector as BV
+import qualified Clash.Sized.Internal.Index as I
+import qualified Clash.Sized.Internal.Signed as S
+import qualified Clash.Sized.Internal.Unsigned as U
 import           Clash.Unique (fromGhcUnique)
 import           Clash.Util
 
@@ -783,13 +787,16 @@ normalizeType tcMap = go
   where
   go ty = case tyView ty of
     TyConApp tcNm args
-      -- These Clash types are implemented with newtypes.
-      -- We need to keep these newtypes because they define the width of the numbers.
-      | nameOcc tcNm == "Clash.Sized.Internal.BitVector.Bit" ||
-        nameOcc tcNm == "Clash.Sized.Internal.BitVector.BitVector" ||
-        nameOcc tcNm == "Clash.Sized.Internal.Index.Index"         ||
-        nameOcc tcNm == "Clash.Sized.Internal.Signed.Signed"       ||
-        nameOcc tcNm == "Clash.Sized.Internal.Unsigned.Unsigned"
+      -- Preserve the HDL widths of sized types and the ClockN wire,
+      -- whose Haskell representation is a zero-width Proxy.
+      | nameOcc tcNm `elem`
+          [ $(textNameLit ''BV.Bit)
+          , $(textNameLit ''BV.BitVector)
+          , $(textNameLit ''I.Index)
+          , $(textNameLit ''S.Signed)
+          , $(textNameLit ''Signal.ClockN)
+          , $(textNameLit ''U.Unsigned)
+          ]
       -> mkTyConApp tcNm (map go args)
       | otherwise
       -> case UniqMap.find tcNm tcMap of
