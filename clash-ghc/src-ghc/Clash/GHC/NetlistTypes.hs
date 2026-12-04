@@ -24,6 +24,7 @@ import Data.Map                         (insert)
 import Data.Text                        (pack)
 import Data.Text.Extra                  (showt)
 import Control.Arrow                    (second)
+import Control.Monad                    (unless)
 import Control.Monad.State.Strict       (State, modify)
 import Control.Monad.Trans.Except
   (Except, ExceptT (..), mapExceptT, runExceptT, throwE)
@@ -50,7 +51,7 @@ import Clash.Core.Type
   ( LitTy (..), Type (..), TypeView (..)
   , tyView, mkTyConApp
   )
-import Clash.GHC.Domain (normalizeDomain)
+import Clash.GHC.Domain (isEmptyDomain, normalizeDomain)
 import Clash.Core.Util                  (tyNatSize)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Netlist.Util               (coreTypeToHWType, stripFiltered)
@@ -386,12 +387,22 @@ domainConfig normalize ids m kind dom c = do
       resolveAt marker u = do
         tc <- maybe missing pure (UniqMap.lookup u m)
         normalize (mkTyConApp (tyConName tc) [marker])
+      checkMarker marker = unless (isEmptyDomain m marker) $
+        throwE $ "Cannot resolve clock domain " ++ showPpr marker
+              ++ ": expected a data type with no constructors"
   KnownDomainTyConUniques{..} <- maybe missing pure ids
   marker <- normalize dom
+  checkMarker marker
   cdom <- case kind of
     Physical -> pure marker
-    Logical -> resolveAt marker clockDomainOfTCU
+    Logical -> do
+      physical <- resolveAt marker clockDomainOfTCU
+      checkMarker physical
+      pure physical
   let resolve = resolveAt cdom
+  self <- resolve clockDomainOfTCU
+  unless (self == cdom) $
+    throwE $ "A physical clock domain must map to itself: " ++ showPpr cdom
   period         <- domPeriod =<< resolve clockPeriodTCU
   vActiveEdge    <- domEdge =<< resolve clockActiveEdgeTCU
   vResetKind     <- domResetKind =<< resolve clockResetKindTCU
