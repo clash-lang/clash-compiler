@@ -334,6 +334,10 @@ runClashTest t3105Env = defaultMain
           , clashFlags=["-package-id", testsuiteUnitId]
           , expectClashFail=Just (def, "NOT:local sources")
           }
+        , runTest "TypeRepFingerprint" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Typeable.Internal")
+          }
         , runTest "NamedSymbolsAndNumberedSymbols" def{
             hdlTargets=[VHDL]
           , expectClashFail=Just (def, "~SYM[mySymbol] uses the same name as previously used in ~GENSYM")
@@ -1104,6 +1108,7 @@ runClashTest t3105Env = defaultMain
             }
         , runTest "Oversample" def
             { hdlTargets = [Verilog, SystemVerilog] }
+        , outputTest "ClockConfiguration" def{hdlTargets=[Verilog]}
         , runTest "RegisterAR" def
         , runTest "RegisterSR" def
         , runTest "RegisterAE" def
