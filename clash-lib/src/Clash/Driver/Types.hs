@@ -78,7 +78,7 @@ data KnownDomainTyConUniques = KnownDomainTyConUniques
   , clockResetKindTCU      :: Unique
   , clockInitBehaviorTCU   :: Unique
   , clockResetPolarityTCU  :: Unique
-  } deriving (Generic, NFData)
+  } deriving (Generic, NFData, Binary)
 
 data ClashDesign = ClashDesign
   { designEntities :: [TopEntityT]
