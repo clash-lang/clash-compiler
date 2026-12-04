@@ -382,7 +382,11 @@ runClashTest t3105Env = defaultMain
           }
         ]
       , clashTestGroup "Signal"
-        [ clashTestVariants "BareClock"
+        [ runTest "CoerceClockN" def{
+            hdlTargets=[VHDL]
+          , expectClashFail=Just (def, "arising from a use of")
+          }
+        , clashTestVariants "BareClock"
           [ clashTestVariants target
             [ runTest "InvalidClockPort" def{
                 hdlTargets=[VHDL]
