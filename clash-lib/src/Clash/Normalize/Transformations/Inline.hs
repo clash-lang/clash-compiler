@@ -52,6 +52,8 @@ import Control.Monad.Writer (lift,listen)
 import Data.Default (Default(..))
 import Data.Either  (lefts, rights)
 import qualified Data.HashMap.Lazy as HashMap
+import Data.IntMap (IntMap)
+import qualified Data.IntMap as IntMap
 import qualified Data.List as List
 import qualified Data.Maybe as Maybe
 import qualified Data.Monoid as Monoid (Any(..))
@@ -69,7 +71,7 @@ import Clash.Core.FreeVars
   (countFreeOccurances, freeLocalIds)
 import Clash.Core.HasFreeVars
 import Clash.Core.HasType
-import Clash.Core.Name (Name(..), NameSort(..))
+import Clash.Core.Name (Name(..), NameSort(..), appendToName)
 import Clash.Core.Pretty (PrettyOptions(..), showPpr, showPpr')
 import Clash.Core.Subst
 import qualified Clash.Core.Term as Term
@@ -78,15 +80,20 @@ import Clash.Core.Term
   , WorkInfo(..), bindToList, collectArgs, collectArgsTicks, collectTicks
   , mkApps , mkTicks, stripTicks)
 import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
+import Clash.Core.TyCon (TyConMap, TyConName, isNewTypeTc, tyConDataCons)
 import Clash.Core.Type
-  (TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
-import Clash.Core.Util (isSignalType, primUCo, renameIds)
+  (Type, TypeView(..), isClassTy, isPolyFunCoreTy, mkTyConApp, tyView)
+import Clash.Core.Util
+  ( dataConInstArgTysE, isSignalType, mkInternalVar, mkSelectorCase, primUCo
+  , renameIds)
 import Clash.Core.Var (Id, Var(..), isGlobalId, isLocalId)
 import Clash.Core.VarEnv
   ( InScopeSet, VarEnv, VarSet, elemUniqInScopeSet, elemVarEnv, elemVarSet
-  , eltsVarEnv, emptyVarEnv, emptyVarSet, extendInScopeSetList, extendVarEnv
+  , eltsVarEnv, emptyVarEnv, emptyVarSet, extendInScopeSet
+  , extendInScopeSetList, extendVarEnv
   , extendVarSet, foldlWithUniqueVarEnv', lookupVarEnv, lookupVarEnvDirectly
-  , mkVarEnv, mkVarSet, notElemVarSet, nullVarEnv, unionVarEnv, unitVarSet)
+  , mkVarEnv, mkVarSet, notElemVarSet, nullVarEnv, unionVarEnv
+  , unionVarEnvWith, unitVarSet)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Debug (trace)
 import Clash.Driver.Types (Binding(..))
@@ -99,10 +106,11 @@ import Clash.Rewrite.StrategyDSL
 import Clash.Rewrite.Types
   ( TransformContext(..), bindings, curFun, tcCache, topEntities
   , inlineConstantLimit, inlineFunctionLimit, inlineLimit
-  , inlineWFCacheLimit, primitives, workFreeBinders)
+  , inlineWFCacheLimit, primitives, tupleTcCache, workFreeBinders)
 import Clash.Rewrite.Util
   ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
-  , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
+  , isUntranslatable, isUntranslatableType, isVoidWrapper, mkTmBinderFor
+  , zoomExtra)
 import Clash.Rewrite.WorkFree (isConstant, isWorkFree, isWorkFreeIsh)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Normalize.Util
@@ -805,10 +813,115 @@ inlineOrLiftNonRep =
 inlineOrLiftNonRepWorker
   :: HasCallStack
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
-inlineOrLiftNonRepWorker ctx eLet bind body =
+inlineOrLiftNonRepWorker ctx@(TransformContext is0 _) eLet bind body = do
+  -- PROTOTYPE: see 'splitRepresentable'
+  splits <- mapM splitRepresentable bndrs
+  if any Maybe.isJust splits then
+    let bndrs1 = concat (zipWith (\b -> maybe [b] (\(n, _, _) -> n)) bndrs splits)
+        -- A split binder is a constructor application now, which is
+        -- substituted at all its uses. The binders of its non-representable
+        -- fields are lifted, so that a copy of @x@ does not contain a copy of
+        -- its right-hand side. Fields that have to become a literal are
+        -- substituted instead.
+        fieldBndrs = mkVarSet (concatMap (maybe [] (\(_, l, _) -> l)) splits)
+        splitBndrs = mkVarSet
+          ([fst b | (b, Just _) <- zip bndrs splits]
+            <> concatMap (maybe [] (\(_, _, i) -> i)) splits)
+        inlineTest1 e b
+          | fst b `elemVarSet` fieldBndrs = False
+          | fst b `elemVarSet` splitBndrs = True
+          | otherwise = inlineTest e b
+     in inlineOrLiftBinders nonRepTest inlineTest1 ctx
+          (Letrec bndrs1 body) (Term.Rec bndrs1) body
+  else
     inlineOrLiftBinders nonRepTest inlineTest ctx eLet bind body
   where
+    bndrs = bindToList bind
+    is1 = extendInScopeSetList is0 (map fst bndrs)
     bodyFreeOccs = countFreeOccurances body
+
+    -- Occurrences in the body and in the right-hand sides of all binders
+    allFreeOccs =
+      List.foldl' (unionVarEnvWith (+)) bodyFreeOccs
+        (map (countFreeOccurances . snd) bndrs)
+
+    -- PROTOTYPE. A non-representable binder that is used more than once is
+    -- either lifted and then inlined at every use, or inlined directly. Both
+    -- copy its right-hand side. When the binder is a product with
+    -- representable fields, e.g.
+    --
+    -- > x :: (String, Signal dom a, Signal dom b)
+    -- > x = rhs
+    --
+    -- we first move those fields to a binder of their own, which is
+    -- representable and therefore stays shared:
+    --
+    -- > x_rep    = case rhs of (_, a, b) -> (a, b)
+    -- > x_nonrep = case rhs of (n, _, _) -> n
+    -- > x        = (x_nonrep, fst x_rep, snd x_rep)
+    --
+    -- Copies of @x@ are then cheap, and only uses of @x_nonrep@ get a copy
+    -- of @rhs@. Fields that are such products themselves are split too, so
+    -- that @x_rep@ holds every representable part of @x@.
+    splitRepresentable
+      :: (Id, Term) -> NormalizeSession (Maybe ([(Id, Term)], [Id], [Id]))
+    splitRepresentable b@(x, rhs) = runMaybeT $ do
+          let xTy = coreTypeOf x
+          TyConApp _ _ <- pure (tyView xTy)
+          -- Cheap and cached, and it rejects nearly all binders
+          Monad.guard =<< lift (nonRepTest b)
+          Monad.guard (maybe False (> 1) (lookupVarEnv x allFreeOccs))
+          shape@(Product _ dc _ fields) <- lift (fieldShape is1 maxDepth xTy)
+          bs <- Lens.use bindings
+          Monad.guard . not =<< lift (isWorkFree workFreeBinders bs rhs)
+          tcm <- Lens.view tcCache
+          tupTcm <- Lens.view tupleTcCache
+          ps <- lift (mapM (mkInternalVar is1 "field" . shapeType) fields)
+          let leaves = fieldLeaves shape
+              select = Monad.foldM
+                (\t j -> mkSelectorCase "splitRepresentable" is1 tcm t 1 j)
+          -- The representable parts, selected from one match on @rhs@
+          repParts <- lift $ sequence
+            [ (,) ty <$> select (Var (ps List.!! i)) rest
+            | (i : rest, True, ty) <- leaves ]
+          let nReps = length repParts
+          (sTy, sTup) <- MaybeT (pure (mkTuple tcm tupTcm repParts))
+          let sRhs = Case rhs sTy [(DataPat dc [] ps, sTup)]
+          s <- lift (mkTmBinderFor is1 tcm (appendToName (varName x) "_rep") sRhs)
+          let is2 = extendInScopeSet is1 s
+          sels <- lift $ Monad.forM [0 .. nReps - 1] $ \n ->
+            if nReps == 1 then
+              pure (Var s)
+            else
+              mkSelectorCase "splitRepresentable" is2 tcm (Var s) 1 n
+          -- The non-representable parts each get a binder of their own
+          nonReps <- lift $ sequence
+            [ do fRhs <- select rhs path
+                 f <- mkTmBinderFor is2 tcm (appendToName (varName x) "_nonrep") fRhs
+                 -- A part that is only non-representable because it holds a
+                 -- string has to become a literal where a primitive uses it.
+                 -- Nothing inlines a lifted binder there, so substitute it.
+                 isLiteralLike <- not <$> isUntranslatableType True ty
+                 pure ((f, fRhs), isLiteralLike && not (x `elemFreeVars` rhs))
+            | (path, False, ty) <- leaves ]
+          let (_, xRhs) = rebuildProduct sels (map (Var . fst . fst) nonReps) shape
+          pure
+            ( (s, sRhs) : map fst nonReps <> [(x, xRhs)]
+            , [f | ((f, _), False) <- nonReps]
+            , [f | ((f, _), True) <- nonReps] )
+
+    -- Nested products are split up to this depth
+    maxDepth = 4 :: Int
+
+    mkTuple :: TyConMap -> IntMap TyConName -> [(Type, Term)] -> Maybe (Type, Term)
+    mkTuple _ _ [] = Nothing
+    mkTuple _ _ [arg] = Just arg
+    mkTuple tcm tupTcm args = do
+      tupTcNm <- IntMap.lookup (length args) tupTcm
+      tupTc <- UniqMap.lookup tupTcNm tcm
+      tupDc <- Maybe.listToMaybe (tyConDataCons tupTc)
+      let (tys, tms) = unzip args
+      pure (mkTyConApp tupTcNm tys, mkApps (Data tupDc) (map Right tys <> map Left tms))
 
     nonRepTest :: (Id, Term) -> NormalizeSession Bool
     nonRepTest (Id {varType = ty}, _) = isUntranslatableType False ty
@@ -829,6 +942,82 @@ inlineOrLiftNonRepWorker ctx eLet bind body =
         , maybe False (>1) (lookupVarEnv id_ bodyFreeOccs)
         ]
 {-# SCC inlineOrLiftNonRepWorker #-}
+
+-- | PROTOTYPE. How a type decomposes into representable and non-representable
+-- parts. Only products that have both are decomposed.
+data FieldShape
+  = RepLeaf Type
+  | NonRepLeaf Type
+  | Product Type DataCon [Type] [FieldShape]
+  -- ^ Type, its only constructor, the type arguments, and the fields
+
+shapeType :: FieldShape -> Type
+shapeType = \case
+  RepLeaf ty -> ty
+  NonRepLeaf ty -> ty
+  Product ty _ _ _ -> ty
+
+fieldShape :: InScopeSet -> Int -> Type -> NormalizeSession FieldShape
+fieldShape is0 depth ty = do
+  nonRep <- isUntranslatableType False ty
+  tcm <- Lens.view tcCache
+  if not nonRep then pure (RepLeaf ty) else
+    case productFields tcm of
+      Just (dc, tyArgs, fieldTys) | depth > 0 -> do
+        fields <- mapM (fieldShape is0 (depth - 1)) fieldTys
+        -- Some parts to share, and some that make the type
+        -- non-representable. Without the latter the type is not
+        -- representable for another reason, e.g. an invalid size.
+        pure $
+          if any hasRep fields && any hasNonRep fields
+          then Product ty dc tyArgs fields
+          else NonRepLeaf ty
+      _ -> pure (NonRepLeaf ty)
+ where
+  productFields tcm = do
+    TyConApp tcNm tyArgs <- Just (tyView ty)
+    Monad.guard (not (isClassTy tcm ty))
+    tc <- UniqMap.lookup tcNm tcm
+    Monad.guard (not (isNewTypeTc tc))
+    [dc] <- Just (tyConDataCons tc)
+    Monad.guard (null (dcExtTyVars dc))
+    fieldTys <- dataConInstArgTysE is0 tcm dc tyArgs
+    Monad.guard (not (any isEqualityTy fieldTys))
+    pure (dc, tyArgs, fieldTys)
+
+  isEqualityTy fieldTy = case tyView fieldTy of
+    TyConApp nm _ -> nameOcc nm `elem` ["GHC.Prim.~#", "GHC.Internal.Prim.~#"]
+    _ -> False
+
+  hasRep = \case
+    RepLeaf {} -> True
+    NonRepLeaf {} -> False
+    Product {} -> True
+
+  hasNonRep = \case
+    RepLeaf {} -> False
+    NonRepLeaf {} -> True
+    Product {} -> True
+
+-- | The parts of a 'FieldShape' in order: the field indices that lead to the
+-- part, whether it is representable, and its type.
+fieldLeaves :: FieldShape -> [([Int], Bool, Type)]
+fieldLeaves = go []
+ where
+  go path = \case
+    RepLeaf ty -> [(reverse path, True, ty)]
+    NonRepLeaf ty -> [(reverse path, False, ty)]
+    Product _ _ _ fields -> concat (zipWith (\j -> go (j : path)) [0 ..] fields)
+
+-- | Build a value of the given shape, taking its parts in order from the
+-- given representable and non-representable terms.
+rebuildProduct :: [Term] -> [Term] -> FieldShape -> (([Term], [Term]), Term)
+rebuildProduct (r : rs) ns (RepLeaf _) = ((rs, ns), r)
+rebuildProduct rs (n : ns) (NonRepLeaf _) = ((rs, ns), n)
+rebuildProduct rs ns (Product _ dc tyArgs fields) =
+  let (rest, args) = List.mapAccumL (\(a, b) -> rebuildProduct a b) (rs, ns) fields
+   in (rest, mkApps (Data dc) (map Right tyArgs <> map Left args))
+rebuildProduct _ _ _ = error "rebuildProduct: not enough terms"
 
 -- | Inline anything of type `SimIO`: IO actions cannot be shared
 inlineSimIO :: Transformation
