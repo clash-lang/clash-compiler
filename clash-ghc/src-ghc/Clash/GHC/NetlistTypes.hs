@@ -63,7 +63,7 @@ import Clash.Util                       (curLoc)
 import Clash.Annotations.BitRepresentation.Internal
   (CustomReprs)
 import Clash.Signal.Internal
-  (KnownDomain, VDomainConfiguration(..))
+  (KnownDomain, VClockDomainConfiguration(..))
 
 ghcTypeToHWType
   :: Maybe KnownDomainTyConUniques
@@ -173,7 +173,7 @@ ghcTypeToHWType mkdtcus iw = go
              (fType . Void . Just . BiDirectional Out . BitVector . fromInteger) <$>
                liftE (tyNatSize m szTy)
 
-         -- XXX: this is a hack to get a KnownDomain from a KnownConfiguration.
+         -- XXX: this is a hack to get a KnownDomain from a KnownClockConfiguration.
          -- Constraint-tuple type constructors are internal names that move
          -- between modules across GHC versions ('GHC.Classes' <= 9.12 vs
          -- 'GHC.Internal.Classes' >= 9.14); both forms appear here.
@@ -376,7 +376,7 @@ domCfg ::
   Maybe KnownDomainTyConUniques ->
   TyConMap ->
   Type ->
-  (VDomainConfiguration -> HWType) ->
+  (VClockDomainConfiguration -> HWType) ->
    ExceptT String (MaybeT (State TTState)) FilteredHWType
 domCfg mkdTCUs m dom c
   | Just KnownDomainTyConUniques{..} <- mkdTCUs
@@ -392,7 +392,7 @@ domCfg mkdTCUs m dom c
        vInitBehavior  <- domInitBehavior m initTy
        vResetPolarity <- domResetPolarity m polarityTy
        let vPeriod = period
-           conf = VDomainConfiguration{..}
+           conf = VClockDomainConfiguration{..}
        modify $ second $ insert dom conf
        return $ FilteredHWType (c conf) []
   | otherwise = ExceptT $ MaybeT $ pure Nothing

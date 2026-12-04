@@ -23,7 +23,7 @@ behavior of certain aspects of memory elements in it. More specifically, a
 domain looks like:
 
 @
-'DomainConfiguration'
+'ClockDomainConfiguration'
   { _name:: 'GHC.TypeLits.Symbol'
   -- ^ Domain name
   , _period :: 'GHC.TypeLits.Nat'
@@ -158,7 +158,7 @@ module Clash.Explicit.Signal
     -- * Domain
   , Domain
   , KnownDomain(..)
-  , KnownConfiguration
+  , KnownClockConfiguration
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)
@@ -167,8 +167,8 @@ module Clash.Explicit.Signal
   , SResetKind(..)
   , ResetPolarity(..)
   , SResetPolarity(..)
-  , DomainConfiguration(..)
-  , SDomainConfiguration(..)
+  , ClockDomainConfiguration(..)
+  , SClockDomainConfiguration(..)
     -- *** Convenience types #conveniencetypes#
     -- $conveniencetypes
 
@@ -195,11 +195,11 @@ module Clash.Explicit.Signal
   , vIntelSystem
   , vXilinxSystem
     -- ** Domain utilities
-  , VDomainConfiguration(..)
-  , vDomain
-  , knownDomain
+  , VClockDomainConfiguration(..)
+  , vClockDomain
+  , knownClockDomain
   , createDomain
-  , knownVDomain
+  , knownVClockDomain
   , clockPeriod
   , activeEdge
   , resetKind
@@ -307,7 +307,7 @@ import           Clash.Signal.Bundle
 import           Clash.Signal.BiSignal
 import           Clash.Signal.Internal
 import           Clash.Signal.Internal.Ambiguous
-  (knownVDomain, clockPeriod, activeEdge, resetKind, initBehavior, resetPolarity)
+  (knownVClockDomain, clockPeriod, activeEdge, resetKind, initBehavior, resetPolarity)
 import qualified Clash.Sized.Vector
 import           Clash.XException
   (NFDataX, deepErrorX, fromJustX, seqX, ShowX(..))
