@@ -923,6 +923,8 @@ sameDomain
    . (KnownDomain domA, KnownDomain domB)
   => Maybe (domA :~: domB)
 sameDomain = testEquality (typeRep @domA) (typeRep @domB)
+{-# OPAQUE sameDomain #-}
+{-# ANN sameDomain hasBlackBox #-}
 
 -- | Set @SupportsSwitchingTo src dst@ to @'True@ to allow 'switchDomain'
 -- from @src@ to @dst@. Permission for the reverse direction is independent.
