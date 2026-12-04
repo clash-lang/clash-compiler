@@ -5,7 +5,7 @@
 {-# LANGUAGE TypeFamilies #-}
 
 module Clash.Signal.Internal.Ambiguous
-  ( knownVDomain
+  ( knownVClockDomain
   , clockPeriod
   , activeEdge
   , resetKind
@@ -108,11 +108,11 @@ resetPolarity =
 {-# OPAQUE resetPolarity #-}
 -- @NOINLINE: https://github.com/clash-lang/clash-compiler/issues/662
 
--- | Like 'knownDomain but yields a 'VDomainConfiguration'. Should only be used
+-- | Like 'knownDomain but yields a 'VClockDomainConfiguration'. Should only be used
 -- in combination with 'createDomain'.
-knownVDomain
+knownVClockDomain
   :: forall dom
    . KnownDomain dom
-  => VDomainConfiguration
-knownVDomain =
-  vDomain (knownDomain @dom)
+  => VClockDomainConfiguration
+knownVClockDomain =
+  vClockDomain (knownDomain @dom)

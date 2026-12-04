@@ -89,8 +89,8 @@ module Clash.Signal.Internal
   , vIntelSystem
   , vXilinxSystem
     -- ** Domain utilities
-  , VDomainConfiguration(..)
-  , vDomain
+  , VClockDomainConfiguration(..)
+  , vClockDomain
   , createDomain
     -- * Clocks
   , Clock (..)
@@ -566,8 +566,8 @@ instance KnownDomain IntelSystem where
 --
 -- > createDomain vSystem{vName="System10", vPeriod=10}
 --
-vSystem :: VDomainConfiguration
-vSystem = vDomain (knownDomain @System)
+vSystem :: VClockDomainConfiguration
+vSystem = vClockDomain (knownDomain @System)
 
 -- | A clock (and reset) dom with clocks running at 100 MHz. Memory elements
 -- respond to the rising edge of the clock, and asynchronously to changes in
@@ -583,8 +583,8 @@ data System
 --
 -- > createDomain vIntelSystem{vName="Intel10", vPeriod=10}
 --
-vIntelSystem :: VDomainConfiguration
-vIntelSystem = vDomain (knownDomain @IntelSystem)
+vIntelSystem :: VClockDomainConfiguration
+vIntelSystem = vClockDomain (knownDomain @IntelSystem)
 
 -- | A clock (and reset) dom with clocks running at 100 MHz. Memory elements
 -- respond to the rising edge of the clock, and asynchronously to changes in
@@ -600,8 +600,8 @@ data IntelSystem
 --
 -- > createDomain vXilinxSystem{vName="Xilinx10", vPeriod=10}
 --
-vXilinxSystem :: VDomainConfiguration
-vXilinxSystem = vDomain (knownDomain @XilinxSystem)
+vXilinxSystem :: VClockDomainConfiguration
+vXilinxSystem = vClockDomain (knownDomain @XilinxSystem)
 
 -- | A clock (and reset) dom with clocks running at 100 MHz. Memory elements
 -- respond to the rising edge of the clock, and synchronously to changes in
@@ -612,9 +612,9 @@ vXilinxSystem = vDomain (knownDomain @XilinxSystem)
 data XilinxSystem
 
 -- | Same as SDomainConfiguration but allows for easy updates through record update syntax.
--- Should be used in combination with 'vDomain' and 'createDomain'. Example:
+-- Should be used in combination with 'vClockDomain' and 'createDomain'. Example:
 --
--- > createDomain (knownVDomain @System){vName="System10", vPeriod=10}
+-- > createDomain (knownVClockDomain @System){vName="System10", vPeriod=10}
 --
 -- This duplicates the settings in the 'System' domain, replaces the name and
 -- period, and creates an instance for it. As most users often want to update
@@ -622,8 +622,8 @@ data XilinxSystem
 --
 -- > createDomain vSystem{vName="System10", vPeriod=10}
 --
-data VDomainConfiguration
-  = VDomainConfiguration
+data VClockDomainConfiguration
+  = VClockDomainConfiguration
   { vName :: String
   -- ^ Corresponds to '_name' on 'DomainConfiguration'
   , vPeriod :: Natural
@@ -639,14 +639,14 @@ data VDomainConfiguration
   }
   deriving (Eq, Ord, Generic, NFData, Show, Read, Binary, Hashable)
 
--- | Convert 'SDomainConfiguration' to 'VDomainConfiguration'. Should be used in combination with
+-- | Convert 'SDomainConfiguration' to 'VClockDomainConfiguration'. Should be used in combination with
 -- 'createDomain' only.
-vDomain ::
+vClockDomain ::
   forall dom conf.
   Typeable dom =>
   SDomainConfiguration dom conf ->
-  VDomainConfiguration
-vDomain cfg@SDomainConfiguration{} = VDomainConfiguration
+  VClockDomainConfiguration
+vClockDomain cfg@SDomainConfiguration{} = VClockDomainConfiguration
   { vName = show $ typeRep @dom
   , vPeriod = snatToNum cfg.sPeriod
   , vActiveEdge = case cfg.sActiveEdge of
@@ -664,13 +664,13 @@ vDomain cfg@SDomainConfiguration{} = VDomainConfiguration
   }
 
 -- TODO: Function might reject valid type names. Figure out what's allowed.
-isValidDomainName :: String -> Bool
-isValidDomainName (x:xs) = isAsciiUpper x && all isAscii xs && all isAlphaNum xs
-isValidDomainName _ = False
+isValidClockDomainName :: String -> Bool
+isValidClockDomainName (x:xs) = isAsciiUpper x && all isAscii xs && all isAlphaNum xs
+isValidClockDomainName _ = False
 
 -- | Convenience method to express new domains in terms of others.
 --
--- > createDomain (knownVDomain @System){vName="System10", vPeriod=10}
+-- > createDomain (knownVClockDomain @System){vName="System10", vPeriod=10}
 --
 -- This duplicates the settings in the "System" domain, replaces the name and
 -- period, and creates an instance for it. As most users often want to update
@@ -683,10 +683,10 @@ isValidDomainName _ = False
 -- > type System10 = ..
 --
 -- You can use that as the dom to Clocks\/Resets\/Enables\/Signals. For example:
--- @Signal System10 Int@. Additionally, it will create a 'VDomainConfiguration' that you can
+-- @Signal System10 Int@. Additionally, it will create a 'VClockDomainConfiguration' that you can
 -- use in later calls to 'createDomain':
 --
--- > vSystem10 = knownVDomain @System10
+-- > vSystem10 = knownVClockDomain @System10
 --
 -- It will also make @System10@ an instance of 'KnownDomain'.
 --
@@ -698,9 +698,9 @@ isValidDomainName _ = False
 -- >
 -- > -- | Here is some documentation for vCustomDomain
 -- > createDomain vSystem{vName="CustomDomain"}
-createDomain :: VDomainConfiguration -> Q [Dec]
-createDomain cfg@VDomainConfiguration{} =
-  if isValidDomainName cfg.vName then do
+createDomain :: VClockDomainConfiguration -> Q [Dec]
+createDomain cfg@VClockDomainConfiguration{} =
+  if isValidClockDomainName cfg.vName then do
     kdType <- [t| KnownDomain $nameT |]
     kpType <- [t| $periodT |]
     keType <- [t| $edgeT |]
@@ -708,7 +708,7 @@ createDomain cfg@VDomainConfiguration{} =
     kiType <- [t| $initT |]
     koType <- [t| $polarityT |]
 
-    let vNameImpl = AppE (VarE 'vDomain) (AppTypeE (VarE 'knownDomain) (ConT name))
+    let vNameImpl = AppE (VarE 'vClockDomain) (AppTypeE (VarE 'knownDomain) (ConT name))
         kpImpl = mkTySynInstD ''DomainPeriod         [ConT name] kpType
         keImpl = mkTySynInstD ''DomainActiveEdge     [ConT name] keType
         krImpl = mkTySynInstD ''DomainResetKind      [ConT name] krType
@@ -727,8 +727,8 @@ createDomain cfg@VDomainConfiguration{} =
         ]
 
       , concat
-        [ -- vDomain helper (ex: vSystem = vDomain (knownDomain @System))
-          [ SigD vname (ConT ''VDomainConfiguration)
+        [ -- vClockDomain helper (ex: vSystem = vClockDomain (knownDomain @System))
+          [ SigD vname (ConT ''VClockDomainConfiguration)
           , FunD vname [Clause [] (NormalB vNameImpl) []]
           ]
         | not vHelperExists

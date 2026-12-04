@@ -99,7 +99,7 @@ import qualified Clash.Netlist.Id                as Id
 import qualified Clash.Netlist.Types             as N
 import           Clash.Netlist.Util              (typeSize, isVoid, stripAttributes, stripVoid)
 import           Clash.Signal.Internal
-  (ResetKind(..), ResetPolarity(..), InitBehavior(..), VDomainConfiguration (..))
+  (ResetKind(..), ResetPolarity(..), InitBehavior(..), VClockDomainConfiguration (..))
 import           Clash.Util
 import qualified Clash.Util.Interpolate          as I
 
@@ -761,7 +761,7 @@ renderElem b (IF c t f) = do
                              ++ "\nGot: " ++ show c'
 renderElem b e = fmap const (renderTag b e)
 
-getDomainConf :: HasCallStack => HWType -> VDomainConfiguration
+getDomainConf :: HasCallStack => HWType -> VClockDomainConfiguration
 getDomainConf ty = case snd $ stripAttributes $ stripVoid ty of
   KnownDomain dom -> dom
   Clock dom -> dom

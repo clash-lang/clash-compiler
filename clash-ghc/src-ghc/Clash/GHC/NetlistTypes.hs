@@ -63,7 +63,7 @@ import Clash.Util                       (curLoc)
 import Clash.Annotations.BitRepresentation.Internal
   (CustomReprs)
 import Clash.Signal.Internal
-  (KnownDomain, VDomainConfiguration(..))
+  (KnownDomain, VClockDomainConfiguration(..))
 
 ghcTypeToHWType
   :: Maybe KnownDomainTyConUniques
@@ -376,7 +376,7 @@ domCfg ::
   Maybe KnownDomainTyConUniques ->
   TyConMap ->
   Type ->
-  (VDomainConfiguration -> HWType) ->
+  (VClockDomainConfiguration -> HWType) ->
    ExceptT String (MaybeT (State TTState)) FilteredHWType
 domCfg mkdTCUs m dom c
   | Just KnownDomainTyConUniques{..} <- mkdTCUs
@@ -392,7 +392,7 @@ domCfg mkdTCUs m dom c
        vInitBehavior  <- domInitBehavior m initTy
        vResetPolarity <- domResetPolarity m polarityTy
        let vPeriod = period
-           conf = VDomainConfiguration{..}
+           conf = VClockDomainConfiguration{..}
        modify $ second $ insert dom conf
        return $ FilteredHWType (c conf) []
   | otherwise = ExceptT $ MaybeT $ pure Nothing

@@ -195,11 +195,11 @@ module Clash.Explicit.Signal
   , vIntelSystem
   , vXilinxSystem
     -- ** Domain utilities
-  , VDomainConfiguration(..)
-  , vDomain
+  , VClockDomainConfiguration(..)
+  , vClockDomain
   , knownDomain
   , createDomain
-  , knownVDomain
+  , knownVClockDomain
   , clockPeriod
   , activeEdge
   , resetKind
@@ -307,7 +307,7 @@ import           Clash.Signal.Bundle
 import           Clash.Signal.BiSignal
 import           Clash.Signal.Internal
 import           Clash.Signal.Internal.Ambiguous
-  (knownVDomain, clockPeriod, activeEdge, resetKind, initBehavior, resetPolarity)
+  (knownVClockDomain, clockPeriod, activeEdge, resetKind, initBehavior, resetPolarity)
 import qualified Clash.Sized.Vector
 import           Clash.XException
   (NFDataX, deepErrorX, fromJustX, seqX, ShowX(..))
