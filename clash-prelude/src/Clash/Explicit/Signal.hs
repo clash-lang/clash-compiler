@@ -86,8 +86,8 @@ types are encoded in a synthesis domain. For the following examples we assume
 the following exist:
 
 @
-'DomainConfiguration' \"SyncExample\" _period _edge 'Synchronous' _init
-'DomainConfiguration' \"AsyncExample\" _period _edge 'Asynchronous' _init
+'createDomain' 'vSystem'{vName=\"SyncExample\", vResetKind='Synchronous'}
+'createDomain' 'vSystem'{vName=\"AsyncExample\", vResetKind='Asynchronous'}
 @
 
 See the previous section on how to use domains.
@@ -98,7 +98,7 @@ can potentially introduce situations prone to meta-stability:
     *   /Reset situation 1/:
 
         @
-        f :: 'Reset' \"SyncExample\" -> 'Reset' \"SyncExample\" -> ..
+        f :: 'Reset' SyncExample -> 'Reset' SyncExample -> ..
         f x y = ..
         @
 
@@ -109,7 +109,7 @@ can potentially introduce situations prone to meta-stability:
     *   /Reset situation 2/:
 
         @
-        g :: 'Reset' \"AsyncExample\" -> 'Reset' \"AsyncExample\" -> ..
+        g :: 'Reset' AsyncExample -> 'Reset' AsyncExample -> ..
         g x y = ..
         @
 
