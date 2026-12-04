@@ -48,6 +48,7 @@ module Clash.Core.Type
   , isTypeFamilyApplication
   , isFunTy
   , isClassTy
+  , isDomainDict
   , applyFunTy
   , findFunSubst
   , reduceTypeFamily
@@ -101,6 +102,7 @@ import {-# SOURCE #-} Clash.Core.Subst
 import           Clash.Core.TyCon
 import           Clash.Core.Var
 import qualified Clash.Data.UniqMap as UniqMap
+import qualified Clash.Signal.Internal as Signal
 import           Clash.Unique (fromGhcUnique)
 import           Clash.Util
 
@@ -830,3 +832,14 @@ isClassTy tcm (tyView -> TyConApp tcNm _) =
     Just (AlgTyCon {isClassTc}) -> isClassTc
     _ -> False
 isClassTy _ _ = False
+
+-- | Is this a 'Signal.KnownDomain' or 'Signal.KnownClockDomain' dictionary,
+-- either on its own or inside a constraint such as @HiddenClock dom@?
+-- Only descend into class constraints. Ordinary tuples can carry runtime data.
+isDomainDict :: TyConMap -> Type -> Bool
+isDomainDict tcm ty = case tyView ty of
+  TyConApp tc args
+    | nameOcc tc == showt ''Signal.KnownDomain -> True
+    | nameOcc tc == showt ''Signal.KnownClockDomain -> True
+    | isClassTy tcm ty -> any (isDomainDict tcm) args
+  _ -> False
