@@ -109,7 +109,7 @@ import GHC.Data.Pair (Pair (..))
 import GHC.Types.SrcLoc (SrcSpan (..), isGoodSrcSpan)
 import GHC.Core.TyCon
   (AlgTyConRhs (..), TyCon, tyConName, algTyConRhs, isAlgTyCon, isFamilyTyCon,
-   isNewTyCon, isPrimTyCon, isTupleTyCon, isFamInstTyCon,
+   isNewTyCon, isPrimTyCon, isTupleTyCon, isFamInstTyCon, isDataFamilyTyCon,
    isClosedSynFamilyTyConWithAxiom_maybe, expandSynTyCon_maybe, tyConArity,
    tyConDataCons, tyConKind, tyConTyVars,
 #if MIN_VERSION_ghc(9,14,0)
@@ -369,6 +369,7 @@ makeTyCon tc = tycon
             , C.tyConName  = tcName
             , C.tyConKind  = tcKind
             , C.tyConArity = tcArity
+            , C.isDataFamily = isDataFamilyTyCon tc
             , C.tyConSubst = substs
             }
 

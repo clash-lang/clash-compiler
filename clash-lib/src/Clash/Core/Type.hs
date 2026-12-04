@@ -478,6 +478,11 @@ funSubst tcm (Just s) = uncurry go
       -- So this is why, whenever we match against a type variable, we first
       -- check if there is already a substitution defined for this type variable,
       -- and if so, the applied type, and the type in the substitution should match.
+      --
+      -- An exact match needs no further work. Otherwise one occurrence
+      -- may use a data family and the other its representation, e.g.
+      -- Maybe (Tagged Bool) and Maybe R:TaggedBool. Compare both in
+      -- their source form before rejecting the match.
       Just ty' | ty' `aeqType` ty
                || familyType ty' `aeqType` familyType ty -> Just s
       _ -> Nothing
