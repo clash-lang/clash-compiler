@@ -76,11 +76,12 @@ data ClashEnv = ClashEnv
   } deriving (Generic, NFData)
 
 data KnownDomainTyConUniques = KnownDomainTyConUniques
-  { domainPeriodTCU         :: Unique
-  , domainActiveEdgeTCU     :: Unique
-  , domainResetKindTCU      :: Unique
-  , domainInitBehaviorTCU   :: Unique
-  , domainResetPolarityTCU  :: Unique
+  { clockDomainOfTCU       :: Unique
+  , clockPeriodTCU         :: Unique
+  , clockActiveEdgeTCU     :: Unique
+  , clockResetKindTCU      :: Unique
+  , clockInitBehaviorTCU   :: Unique
+  , clockResetPolarityTCU  :: Unique
   } deriving (Generic, NFData, Binary)
 
 data ClashDesign = ClashDesign
