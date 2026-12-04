@@ -46,9 +46,9 @@ module Clash.Signal.Internal
   , Domain
   , sameDomain
   , KnownDomain(..)
-  , KnownConf
-  , KnownConfiguration
-  , knownDomain
+  , KnownClockConf
+  , KnownClockConfiguration
+  , knownClockDomain
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)
@@ -57,14 +57,14 @@ module Clash.Signal.Internal
   , SResetKind(..)
   , ResetPolarity(..)
   , SResetPolarity(..)
-  , DomainConfiguration(..)
-  , SDomainConfiguration(..)
+  , ClockDomainConfiguration(..)
+  , SClockDomainConfiguration(..)
   -- ** Configuration type families
-  , DomainConfigurationPeriod
-  , DomainConfigurationActiveEdge
-  , DomainConfigurationResetKind
-  , DomainConfigurationInitBehavior
-  , DomainConfigurationResetPolarity
+  , ClockDomainConfigurationPeriod
+  , ClockDomainConfigurationActiveEdge
+  , ClockDomainConfigurationResetKind
+  , ClockDomainConfigurationInitBehavior
+  , ClockDomainConfigurationResetPolarity
   -- *** Convenience types
   , HasSynchronousReset
   , HasAsynchronousReset
@@ -333,8 +333,8 @@ instance Show (SInitBehavior init) where
 --
 -- See module documentation of "Clash.Explicit.Signal" for more information on
 -- how to create custom synthesis domains.
-data DomainConfiguration
-  = DomainConfiguration
+data ClockDomainConfiguration
+  = ClockDomainConfiguration
   { _name :: Domain
   -- ^ Domain name
   , _period :: Nat
@@ -354,24 +354,24 @@ data DomainConfiguration
 #endif
 
 -- | Helper type family for 'DomainPeriod'
-type family DomainConfigurationPeriod (config :: DomainConfiguration) :: Nat where
-  DomainConfigurationPeriod ('DomainConfiguration name period edge reset init polarity) = period
+type family ClockDomainConfigurationPeriod (config :: ClockDomainConfiguration) :: Nat where
+  ClockDomainConfigurationPeriod ('ClockDomainConfiguration name period edge reset init polarity) = period
 
 -- | Helper type family for 'DomainActiveEdge'
-type family DomainConfigurationActiveEdge (config :: DomainConfiguration) :: ActiveEdge where
-  DomainConfigurationActiveEdge ('DomainConfiguration name period edge reset init polarity) = edge
+type family ClockDomainConfigurationActiveEdge (config :: ClockDomainConfiguration) :: ActiveEdge where
+  ClockDomainConfigurationActiveEdge ('ClockDomainConfiguration name period edge reset init polarity) = edge
 
 -- | Helper type family for 'DomainResetKind'
-type family DomainConfigurationResetKind (config :: DomainConfiguration) :: ResetKind where
-  DomainConfigurationResetKind ('DomainConfiguration name period edge reset init polarity) = reset
+type family ClockDomainConfigurationResetKind (config :: ClockDomainConfiguration) :: ResetKind where
+  ClockDomainConfigurationResetKind ('ClockDomainConfiguration name period edge reset init polarity) = reset
 
 -- | Helper type family for 'DomainInitBehavior'
-type family DomainConfigurationInitBehavior (config :: DomainConfiguration) :: InitBehavior where
-  DomainConfigurationInitBehavior ('DomainConfiguration name period edge reset init polarity) = init
+type family ClockDomainConfigurationInitBehavior (config :: ClockDomainConfiguration) :: InitBehavior where
+  ClockDomainConfigurationInitBehavior ('ClockDomainConfiguration name period edge reset init polarity) = init
 
 -- | Helper type family for 'DomainResetPolarity'
-type family DomainConfigurationResetPolarity (config :: DomainConfiguration) :: ResetPolarity where
-  DomainConfigurationResetPolarity ('DomainConfiguration name period edge reset init polarity) = polarity
+type family ClockDomainConfigurationResetPolarity (config :: ClockDomainConfiguration) :: ResetPolarity where
+  ClockDomainConfigurationResetPolarity ('ClockDomainConfiguration name period edge reset init polarity) = polarity
 
 -- | Convenience type to constrain a domain to have synchronous resets. Example
 -- usage:
@@ -448,9 +448,9 @@ type PeriodToHz (period :: Nat) = (Seconds 1) `Div` period
 -- @period@ has passed. The same as 'PeriodToCycles'.
 type ClockDivider (dom :: Domain) (period :: Nat) = PeriodToCycles dom period
 
--- | Singleton version of 'DomainConfiguration'
-data SDomainConfiguration (dom :: Domain) (conf :: DomainConfiguration) where
-  SDomainConfiguration ::
+-- | Singleton version of 'ClockDomainConfiguration'
+data SClockDomainConfiguration (dom :: Domain) (conf :: ClockDomainConfiguration) where
+  SClockDomainConfiguration ::
     1 <= period =>
     { sPeriod :: SNat period
     -- ^ Period of clock in /ps/
@@ -463,11 +463,11 @@ data SDomainConfiguration (dom :: Domain) (conf :: DomainConfiguration) where
     -- unknown/undefined, or configurable to a specific value
     , sResetPolarity :: SResetPolarity polarity
     -- ^ Whether resets are active high or active low
-    } -> SDomainConfiguration dom ('DomainConfiguration dom period edge reset init polarity)
+    } -> SClockDomainConfiguration dom ('ClockDomainConfiguration dom period edge reset init polarity)
 
-deriving instance Show (SDomainConfiguration dom conf)
+deriving instance Show (SClockDomainConfiguration dom conf)
 
-type KnownConfiguration dom conf = (KnownDomain dom, KnownConf dom ~ conf)
+type KnownClockConfiguration dom conf = (KnownDomain dom, KnownClockConf dom ~ conf)
 
 -- | Evidence for the active edge to be known.
 class KnownActiveEdge (edge :: ActiveEdge) where
@@ -494,8 +494,8 @@ instance KnownResetPolarity ActiveLow  where knownResetPolarity = SActiveLow
 instance KnownResetPolarity ActiveHigh where knownResetPolarity = SActiveHigh
 
 -- | The configuration parameters of a known domain given as a
--- 'DomainConfiguration'.
-type KnownConf dom = 'DomainConfiguration dom
+-- 'ClockDomainConfiguration'.
+type KnownClockConf dom = 'ClockDomainConfiguration dom
   (DomainPeriod dom)
   (DomainActiveEdge dom)
   (DomainResetKind dom)
@@ -503,7 +503,7 @@ type KnownConf dom = 'DomainConfiguration dom
   (DomainResetPolarity dom)
 
 -- | A 'KnownDomain' constraint indicates that a circuit's behavior depends on
--- some properties of a domain. See 'DomainConfiguration' for more information.
+-- some properties of a domain. See 'ClockDomainConfiguration' for more information.
 class
   ( Typeable dom
   , KnownNat (DomainPeriod dom)
@@ -521,14 +521,14 @@ class
   type DomainInitBehavior dom :: InitBehavior
   type DomainResetPolarity dom :: ResetPolarity
 
--- | Returns 'SDomainConfiguration' corresponding to an instance's 'KnownDomain'.
+-- | Returns 'SClockDomainConfiguration' corresponding to an instance's 'KnownDomain'.
 --
 -- Example usage:
 --
--- >>> knownDomain @System
--- SDomainConfiguration {sPeriod = SNat @10000, sActiveEdge = SRising, sResetKind = SAsynchronous, sInitBehavior = SDefined, sResetPolarity = SActiveHigh}
-knownDomain :: KnownDomain dom => SDomainConfiguration dom (KnownConf dom)
-knownDomain = SDomainConfiguration
+-- >>> knownClockDomain @System
+-- SClockDomainConfiguration {sPeriod = SNat @10000, sActiveEdge = SRising, sResetKind = SAsynchronous, sInitBehavior = SDefined, sResetPolarity = SActiveHigh}
+knownClockDomain :: KnownDomain dom => SClockDomainConfiguration dom (KnownClockConf dom)
+knownClockDomain = SClockDomainConfiguration
   { sPeriod        = SNat
   , sActiveEdge    = knownActiveEdge
   , sResetKind     = knownResetKind
@@ -567,7 +567,7 @@ instance KnownDomain IntelSystem where
 -- > createDomain vSystem{vName="System10", vPeriod=10}
 --
 vSystem :: VClockDomainConfiguration
-vSystem = vClockDomain (knownDomain @System)
+vSystem = vClockDomain (knownClockDomain @System)
 
 -- | A clock (and reset) dom with clocks running at 100 MHz. Memory elements
 -- respond to the rising edge of the clock, and asynchronously to changes in
@@ -584,7 +584,7 @@ data System
 -- > createDomain vIntelSystem{vName="Intel10", vPeriod=10}
 --
 vIntelSystem :: VClockDomainConfiguration
-vIntelSystem = vClockDomain (knownDomain @IntelSystem)
+vIntelSystem = vClockDomain (knownClockDomain @IntelSystem)
 
 -- | A clock (and reset) dom with clocks running at 100 MHz. Memory elements
 -- respond to the rising edge of the clock, and asynchronously to changes in
@@ -601,7 +601,7 @@ data IntelSystem
 -- > createDomain vXilinxSystem{vName="Xilinx10", vPeriod=10}
 --
 vXilinxSystem :: VClockDomainConfiguration
-vXilinxSystem = vClockDomain (knownDomain @XilinxSystem)
+vXilinxSystem = vClockDomain (knownClockDomain @XilinxSystem)
 
 -- | A clock (and reset) dom with clocks running at 100 MHz. Memory elements
 -- respond to the rising edge of the clock, and synchronously to changes in
@@ -611,7 +611,7 @@ vXilinxSystem = vClockDomain (knownDomain @XilinxSystem)
 -- how to create custom synthesis domains.
 data XilinxSystem
 
--- | Same as SDomainConfiguration but allows for easy updates through record update syntax.
+-- | Same as SClockDomainConfiguration but allows for easy updates through record update syntax.
 -- Should be used in combination with 'vClockDomain' and 'createDomain'. Example:
 --
 -- > createDomain (knownVClockDomain @System){vName="System10", vPeriod=10}
@@ -625,28 +625,28 @@ data XilinxSystem
 data VClockDomainConfiguration
   = VClockDomainConfiguration
   { vName :: String
-  -- ^ Corresponds to '_name' on 'DomainConfiguration'
+  -- ^ Corresponds to '_name' on 'ClockDomainConfiguration'
   , vPeriod :: Natural
-  -- ^ Corresponds to '_period' on 'DomainConfiguration'
+  -- ^ Corresponds to '_period' on 'ClockDomainConfiguration'
   , vActiveEdge :: ActiveEdge
-  -- ^ Corresponds to '_activeEdge' on 'DomainConfiguration'
+  -- ^ Corresponds to '_activeEdge' on 'ClockDomainConfiguration'
   , vResetKind :: ResetKind
-  -- ^ Corresponds to '_resetKind' on 'DomainConfiguration'
+  -- ^ Corresponds to '_resetKind' on 'ClockDomainConfiguration'
   , vInitBehavior :: InitBehavior
-  -- ^ Corresponds to '_initBehavior' on 'DomainConfiguration'
+  -- ^ Corresponds to '_initBehavior' on 'ClockDomainConfiguration'
   , vResetPolarity :: ResetPolarity
-  -- ^ Corresponds to '_resetPolarity' on 'DomainConfiguration'
+  -- ^ Corresponds to '_resetPolarity' on 'ClockDomainConfiguration'
   }
   deriving (Eq, Ord, Generic, NFData, Show, Read, Binary, Hashable)
 
--- | Convert 'SDomainConfiguration' to 'VClockDomainConfiguration'. Should be used in combination with
+-- | Convert 'SClockDomainConfiguration' to 'VClockDomainConfiguration'. Should be used in combination with
 -- 'createDomain' only.
 vClockDomain ::
   forall dom conf.
   Typeable dom =>
-  SDomainConfiguration dom conf ->
+  SClockDomainConfiguration dom conf ->
   VClockDomainConfiguration
-vClockDomain cfg@SDomainConfiguration{} = VClockDomainConfiguration
+vClockDomain cfg@SClockDomainConfiguration{} = VClockDomainConfiguration
   { vName = show $ typeRep @dom
   , vPeriod = snatToNum cfg.sPeriod
   , vActiveEdge = case cfg.sActiveEdge of
@@ -708,7 +708,7 @@ createDomain cfg@VClockDomainConfiguration{} =
     kiType <- [t| $initT |]
     koType <- [t| $polarityT |]
 
-    let vNameImpl = AppE (VarE 'vClockDomain) (AppTypeE (VarE 'knownDomain) (ConT name))
+    let vNameImpl = AppE (VarE 'vClockDomain) (AppTypeE (VarE 'knownClockDomain) (ConT name))
         kpImpl = mkTySynInstD ''DomainPeriod         [ConT name] kpType
         keImpl = mkTySynInstD ''DomainActiveEdge     [ConT name] keType
         krImpl = mkTySynInstD ''DomainResetKind      [ConT name] krType
@@ -727,7 +727,7 @@ createDomain cfg@VClockDomainConfiguration{} =
         ]
 
       , concat
-        [ -- vClockDomain helper (ex: vSystem = vClockDomain (knownDomain @System))
+        [ -- vClockDomain helper (ex: vSystem = vClockDomain (knownClockDomain @System))
           [ SigD vname (ConT ''VClockDomainConfiguration)
           , FunD vname [Clause [] (NormalB vNameImpl) []]
           ]
@@ -1042,7 +1042,7 @@ instance Typeable dom => Show (DiffClock dom) where
 -- clkSystem = clockGen @System
 -- @
 --
--- See 'DomainConfiguration' for more information on how to use synthesis domains.
+-- See 'ClockDomainConfiguration' for more information on how to use synthesis domains.
 clockGen
   :: KnownDomain dom
   => Clock dom
@@ -1106,7 +1106,7 @@ tbClockGen done = noinline const (Clock Nothing) done
 {-# ANN tbClockGen hasBlackBox #-}
 
 -- | Femtoseconds expressed as an 'Int64'. Is a newtype to prevent accidental
--- mixups with picoseconds - the unit used in 'DomainConfiguration'.
+-- mixups with picoseconds - the unit used in 'ClockDomainConfiguration'.
 --
 newtype Femtoseconds = Femtoseconds Int64
   -- No 'Integral' instance to prevent accidental picoseconds / femtoseconds mixup
@@ -1129,7 +1129,7 @@ mapFemtoseconds f (Femtoseconds fs) = Femtoseconds (f fs)
 -- clkSystem = dynamicClockGen @System
 -- @
 --
--- See 'DomainConfiguration' for more information on how to use synthesis domains.
+-- See 'ClockDomainConfiguration' for more information on how to use synthesis domains.
 dynamicClockGen ::
   KnownDomain dom =>
   -- | Clock period in /femto/seconds.
@@ -1159,7 +1159,7 @@ dynamicClockGen periods = tbDynamicClockGen periods (pure True)
 -- clkSystem = dynamicClockGen @System
 -- @
 --
--- See 'DomainConfiguration' for more information on how to use synthesis domains.
+-- See 'ClockDomainConfiguration' for more information on how to use synthesis domains.
 tbDynamicClockGen ::
   KnownDomain dom =>
   -- | Clock period in /femto/seconds.
@@ -1243,8 +1243,8 @@ resetPolarityProxy
    . (KnownDomain dom, DomainResetPolarity dom ~ polarity)
   => proxy dom
   -> SResetPolarity polarity
-resetPolarityProxy _proxy = case knownDomain @dom of
-  cfg@SDomainConfiguration{} -> cfg.sResetPolarity
+resetPolarityProxy _proxy = case knownClockDomain @dom of
+  cfg@SClockDomainConfiguration{} -> cfg.sResetPolarity
 
 -- | Convert a reset to an active high reset. Has no effect if reset is already
 -- an active high reset. Is unsafe because it can introduce:
@@ -1532,8 +1532,8 @@ delay# (Clock _) (fromEnable -> en) powerUpVal0 =
     go powerUpVal1 en
   where
     powerUpVal1 :: a
-    powerUpVal1 = case knownDomain @dom of
-      cfg@SDomainConfiguration{} -> case cfg.sInitBehavior of
+    powerUpVal1 = case knownClockDomain @dom of
+      cfg@SClockDomainConfiguration{} -> case cfg.sInitBehavior of
         SDefined -> powerUpVal0
         SUnknown -> deepErrorX
                   $ "First value of `delay` unknown on domain "
@@ -1571,8 +1571,8 @@ register#
   -> Signal dom a
   -> Signal dom a
 register# clk@(Clock _) rst ena powerUpVal resetVal =
-  case knownDomain @dom of
-    cfg@SDomainConfiguration{} -> case cfg.sResetKind of
+  case knownClockDomain @dom of
+    cfg@SClockDomainConfiguration{} -> case cfg.sResetKind of
       SSynchronous -> syncRegister# clk rst ena powerUpVal resetVal
       SAsynchronous -> asyncRegister# clk rst ena powerUpVal resetVal
 {-# OPAQUE register# #-}
@@ -1589,8 +1589,8 @@ registerPowerup#
   -> a
   -> a
 registerPowerup# (Clock _) a =
-  case knownDomain @dom of
-    cfg@SDomainConfiguration{} -> case cfg.sInitBehavior of
+  case knownClockDomain @dom of
+    cfg@SClockDomainConfiguration{} -> case cfg.sInitBehavior of
       SDefined -> a
       SUnknown -> deepErrorX
                 $ "First value of register undefined on domain "
@@ -2182,7 +2182,7 @@ clockTicks clkA clkB = clockTicksEither (toEither clkA) (toEither clkB)
   toEither (Clock maybePeriods)
     | Just periods <- maybePeriods =
         Right (unFemtosecondsSignal periods)
-    | SDomainConfiguration{sPeriod} <- knownDomain @dom =
+    | SClockDomainConfiguration{sPeriod} <- knownClockDomain @dom =
         -- Convert to femtoseconds - dynamic clocks use them
         Left (1000 * snatToNum sPeriod)
 

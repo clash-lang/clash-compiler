@@ -23,7 +23,7 @@ behavior of certain aspects of memory elements in it. More specifically, a
 domain looks like:
 
 @
-'DomainConfiguration'
+'ClockDomainConfiguration'
   { _name:: 'GHC.TypeLits.Symbol'
   -- ^ Domain name
   , _period :: 'GHC.TypeLits.Nat'
@@ -158,7 +158,7 @@ module Clash.Explicit.Signal
     -- * Domain
   , Domain
   , KnownDomain(..)
-  , KnownConfiguration
+  , KnownClockConfiguration
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)
@@ -167,8 +167,8 @@ module Clash.Explicit.Signal
   , SResetKind(..)
   , ResetPolarity(..)
   , SResetPolarity(..)
-  , DomainConfiguration(..)
-  , SDomainConfiguration(..)
+  , ClockDomainConfiguration(..)
+  , SClockDomainConfiguration(..)
     -- *** Convenience types #conveniencetypes#
     -- $conveniencetypes
 
@@ -197,7 +197,7 @@ module Clash.Explicit.Signal
     -- ** Domain utilities
   , VClockDomainConfiguration(..)
   , vClockDomain
-  , knownDomain
+  , knownClockDomain
   , createDomain
   , knownVClockDomain
   , clockPeriod

@@ -173,7 +173,7 @@ ghcTypeToHWType mkdtcus iw = go
              (fType . Void . Just . BiDirectional Out . BitVector . fromInteger) <$>
                liftE (tyNatSize m szTy)
 
-         -- XXX: this is a hack to get a KnownDomain from a KnownConfiguration.
+         -- XXX: this is a hack to get a KnownDomain from a KnownClockConfiguration.
          -- Constraint-tuple type constructors are internal names that move
          -- between modules across GHC versions ('GHC.Classes' <= 9.12 vs
          -- 'GHC.Internal.Classes' >= 9.14); both forms appear here.

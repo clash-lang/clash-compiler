@@ -598,7 +598,7 @@ renderElem b (Period n) = do
     KnownDomain dom ->
       return $ const $ Text.pack $ show (vPeriod dom)
     _ ->
-      error $ $(curLoc) ++ "Period: Expected `KnownDomain` or `KnownConfiguration`, not: " ++ show ty
+      error $ $(curLoc) ++ "Period: Expected `KnownDomain` or `KnownClockConfiguration`, not: " ++ show ty
 
 renderElem _ LongestPeriod = do
   doms <- domainConfigurations
@@ -612,7 +612,7 @@ renderElem b (Tag n) = do
   case hwTypeDomain $ stripVoid ty of
     Just dom -> return $ const $ Text.pack $ vName dom
     Nothing -> error $ $(curLoc)
-            <> "Tag: Expected `KnownDomain` or `KnownConfiguration`, not: "
+            <> "Tag: Expected `KnownDomain` or `KnownClockConfiguration`, not: "
             <> show ty
 
 renderElem b (IF c t f) = do

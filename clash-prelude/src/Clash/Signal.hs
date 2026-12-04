@@ -22,7 +22,7 @@ behavior of certain aspects of memory elements in it. More specifically, a
 domain looks like:
 
 @
-'DomainConfiguration'
+'ClockDomainConfiguration'
   { _name :: 'Domain'
   -- ^ Domain name
   , _period :: 'Clash.Promoted.Nat.Nat'
@@ -92,7 +92,7 @@ module Clash.Signal
   , Domain
   , sameDomain
   , KnownDomain(..)
-  , KnownConfiguration
+  , KnownClockConfiguration
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)
@@ -101,8 +101,8 @@ module Clash.Signal
   , SResetKind(..)
   , ResetPolarity(..)
   , SResetPolarity(..)
-  , DomainConfiguration(..)
-  , SDomainConfiguration(..)
+  , ClockDomainConfiguration(..)
+  , SClockDomainConfiguration(..)
     -- *** Convenience types
     -- $conveniencetypes
 
@@ -131,7 +131,7 @@ module Clash.Signal
     -- ** Domain utilities
   , VClockDomainConfiguration(..)
   , vClockDomain
-  , knownDomain
+  , knownClockDomain
   , createDomain
   , knownVClockDomain
   , clockPeriod
