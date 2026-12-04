@@ -2,24 +2,18 @@
 -- root directory (i.e. patched copies, or forks) and will automatically be
 -- preferred by the solver over other versions.
 packages:
-  ./clash-ffi
-  ./clash-ghc
-  ./clash-lib
-  ./clash-lib-hedgehog
   ./clash-prelude
-  ./clash-prelude-hedgehog
-  ./tests
 
 write-ghc-environment-files: always
 
 -- index state, to go along with the cabal.project.freeze file. update the index
 -- state by running `cabal update` twice and looking at the index state it
 -- displays to you (as the second update will be a no-op)
-index-state: 2025-07-19T09:09:36Z
+index-state: 2026-11-26T15:47:52Z
 
 -- For some reason the `clash-testsuite` executable fails to run without
 -- this, as it cannot find the related library...
-tests: True
+-- tests: True
 
 package clash-ghc
   ghc-options: +RTS -qn4 -A128M -RTS -j4
@@ -49,13 +43,6 @@ package clash-lib
 package clash-benchmark
   executable-dynamic: True
 
-optional-packages:
-  ./benchmark
-  ./benchmark/profiling/prepare
-  ./benchmark/profiling/run
-  ./clash-cosim
-  ./clash-term
-
 allow-newer:
   brick:base,
   brick:deepseq,
@@ -70,7 +57,16 @@ allow-newer:
   string-random:containers,
   string-interpolate:template-haskell,
   string-interpolate:text,
-  hint:ghc
+  hint:ghc,
+  clash-prelude:containers,
+  clash-prelude:ghc-prim,
+  clash-prelude:ghc-typelits-extra,
+  clash-prelude:ghc-typelits-knownnat,
+  clash-prelude:ghc-typelits-natnormalise,
+  clash-prelude:template-haskell,
+  clash-prelude:time,
+  clash-prelude:ghc-bignum,
+  ghc-typelits-natnormalise:time
 
 -- Works around: https://github.com/recursion-schemes/recursion-schemes/issues/128. This
 -- shouldn't harm (runtime) performance of Clash, as we only use recursion-schemes with
@@ -82,5 +78,9 @@ package regex-tdfa
     optimization: 2
 
 
--- rewrite-inspector-0.1.0.11 uses brick-0.50 which doesn't compile with vty-6.0
-constraints: vty < 6.0
+constraints:
+  -- rewrite-inspector-0.1.0.11 uses brick-0.50 which doesn't compile with vty-6.0
+  vty < 6.0,
+  ghc-typelits-extra == 0.5.2,
+  ghc-typelits-knownnat == 0.8.2,
+  ghc-typelits-natnormalise == 0.9.3
