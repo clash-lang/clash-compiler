@@ -146,6 +146,8 @@ import           Clash.Driver.Types          (ClashOpts, HasClashOpts(..))
 import           Clash.Driver.Warning        (CanWarn(..), PendingWarning)
 import           Clash.Normalize.Primitives  as C
 import           Clash.Primitives.Types      hiding (name)
+import qualified Clash.Signal.Bundle         as Bundle
+import qualified Clash.Signal.Internal       as Signal
 import           Clash.Unique                (fromGhcUnique)
 import           Clash.Util
 import           Clash.GHC.Util
@@ -506,19 +508,19 @@ coreToTerm primMap unlocs = term
       = term' e
       where
         -- Remove most Signal transformers
-        go "Clash.Signal.Internal.mapSignal#"  args
+        go $(namePat 'Signal.mapSignal#) args
           | length args == 5
           = term (App (args!!3) (args!!4))
-        go "Clash.Signal.Internal.signal#"     args
+        go $(namePat 'Signal.signal#) args
           | length args == 3
           = term (args!!2)
-        go "Clash.Signal.Internal.appSignal#"  args
+        go $(namePat 'Signal.appSignal#) args
           | length args == 5
           = term (App (args!!3) (args!!4))
-        go "Clash.Signal.Internal.joinSignal#" args
+        go $(namePat 'Signal.joinSignal#) args
           | length args == 3
           = term (args!!2)
-        go "Clash.Signal.Bundle.vecBundle#"    args
+        go $(namePat 'Bundle.vecBundle#) args
           | length args == 4
           = term (args!!3)
         --- Remove `$`
