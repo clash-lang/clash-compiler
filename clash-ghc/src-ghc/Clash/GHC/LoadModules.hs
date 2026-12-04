@@ -674,27 +674,29 @@ loadModules startAction useColor hdl modName dflagsM idirs = do
          where
           g s inst =
             if qualifiedNameString (FamInstEnv.fi_fam inst) `elem`
-                 map show [ ''DomainPeriod         , ''DomainActiveEdge
-                          , ''DomainResetKind      , ''DomainInitBehavior
-                          , ''DomainResetPolarity
+                 map show [ ''ClockDomainOf      , ''ClockPeriod
+                          , ''ClockActiveEdge    , ''ClockResetKind
+                          , ''ClockInitBehavior  , ''ClockResetPolarity
                           ]
             then UniqDSet.addOneToUniqDSet s
                    $ FamInstEnv.famInstTyCon inst
             else s
 
         mKnownDomainTyConUniques
-          | [ domainActiveEdgeTC
-             , domainInitBehaviorTC
-             , domainPeriodTC
-             , domainResetKindTC
-             , domainResetPolarityTC
+          | [ clockActiveEdgeTC
+             , clockDomainOfTC
+             , clockInitBehaviorTC
+             , clockPeriodTC
+             , clockResetKindTC
+             , clockResetPolarityTC
              ] <- knownTyCons
           = Just KnownDomainTyConUniques
-             { domainPeriodTCU         = fromTC domainPeriodTC
-             , domainActiveEdgeTCU     = fromTC domainActiveEdgeTC
-             , domainResetKindTCU      = fromTC domainResetKindTC
-             , domainInitBehaviorTCU   = fromTC domainInitBehaviorTC
-             , domainResetPolarityTCU  = fromTC domainResetPolarityTC
+             { clockDomainOfTCU       = fromTC clockDomainOfTC
+             , clockPeriodTCU         = fromTC clockPeriodTC
+             , clockActiveEdgeTCU     = fromTC clockActiveEdgeTC
+             , clockResetKindTCU      = fromTC clockResetKindTC
+             , clockInitBehaviorTCU   = fromTC clockInitBehaviorTC
+             , clockResetPolarityTCU  = fromTC clockResetPolarityTC
              }
           | otherwise = Nothing
          where

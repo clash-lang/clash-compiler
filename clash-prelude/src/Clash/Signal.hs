@@ -16,41 +16,24 @@ Where /a/ is the type of the value of the 'Signal', for example /Int/ or /Bool/,
 and /dom/ is the /clock-/ (and /reset-/) domain to which the memory elements
 manipulating these 'Signal's belong.
 
-The type-parameter, /dom/, is of the kind 'Domain' - a simple string. That
-string refers to a single /synthesis domain/. A synthesis domain describes the
-behavior of certain aspects of memory elements in it. More specifically, a
-domain looks like:
+For synthesis, /dom/ is a data type with no constructors. It may have type
+parameters. For a 'KnownDomain', 'ClockDomainOf' identifies the physical
+clock that supplies its clock period,
+active edge, reset behavior and initial values. 'KnownClockConf' gives the complete
+'ClockDomainConfiguration' for /dom/. Multiple domains may share a physical clock.
+
+The built-in 'System' supplies its own clock configuration.
 
 @
-'ClockDomainConfiguration'
-  { _name :: 'Domain'
-  -- ^ Domain name
-  , _period :: 'Clash.Promoted.Nat.Nat'
-  -- ^ Clock period in \/ps\/
-  , _activeEdge :: 'ActiveEdge'
-  -- ^ Active edge of the clock
-  , _resetKind :: 'ResetKind'
-  -- ^ Whether resets are synchronous (edge-sensitive) or asynchronous (level-sensitive)
-  , _initBehavior :: 'InitBehavior'
-  -- ^ Whether the initial (or "power up") value of memory elements is
-  -- unknown/undefined, or configurable to a specific value
-  , _resetPolarity :: ResetPolarity
-  -- ^ Whether resets are active high or active low
-  }
-@
+type instance ClockDomainOf System = System
+instance KnownClockDomain System where
+  type ClockPeriod System        = 10000
+  type ClockActiveEdge System    = 'Rising
+  type ClockResetKind System     = 'Asynchronous
+  type ClockInitBehavior System  = 'Defined
+  type ClockResetPolarity System = 'ActiveHigh
 
-Check the documentation of each of the types to see the various options Clash
-provides. In order to specify a domain, an instance of 'KnownDomain' should be
-made. Clash provides an implementation 'System' with some common options
-chosen:
-
-@
-instance KnownDomain System where
-  type DomainPeriod System        = 10000
-  type DomainActiveEdge System    = 'Rising
-  type DomainResetKind System     = 'Asynchronous
-  type DomainInitBehavior System  = 'Defined
-  type DomainResetPolarity System = 'ActiveHigh
+instance KnownDomain System
 @
 
 In words, \"System\" is a synthesis domain with a clock running with a period
@@ -90,13 +73,24 @@ module Clash.Signal
   , BiSignalDefault(..)
     -- * Domain
   , Domain
+  , ClockDomain
   , sameDomain
   , switchDomain
   , switchClockDomain
   , switchResetDomain
   , switchEnableDomain
-  , KnownDomain(..)
+  , KnownDomain
+  , ClockDomainOf
+  , clockDomainOfSelf
+  , KnownClockDomain(..)
   , KnownClockConfiguration
+  , KnownClockConf
+    -- ** Domain projections
+  , DomainPeriod
+  , DomainActiveEdge
+  , DomainResetKind
+  , DomainInitBehavior
+  , DomainResetPolarity
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)

@@ -10,48 +10,31 @@ Maintainer :  QBayLogic B.V. <devops@qbaylogic.com>
 Clash has synchronous 'Signal's in the form of:
 
 @
-'Signal' (dom :: 'GHC.TypeLits.Symbol') a
+'Signal' (dom :: 'Domain') a
 @
 
 Where /a/ is the type of the value of the 'Signal', for example /Int/ or /Bool/,
 and /dom/ is the /clock-/ (and /reset-/) domain to which the memory elements
 manipulating these 'Signal's belong.
 
-The type-parameter, /dom/, is of the kind 'Domain' - a simple string. That
-string refers to a single /synthesis domain/. A synthesis domain describes the
-behavior of certain aspects of memory elements in it. More specifically, a
-domain looks like:
+For synthesis, /dom/ is a data type with no constructors. It may have type
+parameters. For a 'KnownDomain', 'ClockDomainOf' identifies the physical
+clock that supplies its clock period,
+active edge, reset behavior and initial values. 'KnownClockConf' gives the complete
+'ClockDomainConfiguration' for /dom/. Multiple domains may share a physical clock.
+
+The built-in 'System' supplies its own clock configuration.
 
 @
-'ClockDomainConfiguration'
-  { _name:: 'GHC.TypeLits.Symbol'
-  -- ^ Domain name
-  , _period :: 'GHC.TypeLits.Nat'
-  -- ^ Clock period in \/ps\/
-  , _edge :: 'ActiveEdge'
-  -- ^ Active edge of the clock
-  , _reset :: 'ResetKind'
-  -- ^ Whether resets are synchronous (edge-sensitive) or asynchronous (level-sensitive)
-  , _init :: 'InitBehavior'
-  -- ^ Whether the initial (or "power up") value of memory elements is
-  -- unknown/undefined, or configurable to a specific value
-  , _polarity :: 'ResetPolarity'
-  -- ^ Whether resets are active high or active low
-  }
-@
+type instance ClockDomainOf System = System
+instance KnownClockDomain System where
+  type ClockPeriod System        = 10000
+  type ClockActiveEdge System    = 'Rising
+  type ClockResetKind System     = 'Asynchronous
+  type ClockInitBehavior System  = 'Defined
+  type ClockResetPolarity System = 'ActiveHigh
 
-Check the documentation of each of the types to see the various options Clash
-provides. In order to specify a domain, an instance of 'KnownDomain' should be
-made. Clash provides a standard implementation, called 'System', that is
-configured as follows:
-
-@
-instance KnownDomain System where
-  type DomainPeriod System        = 10000
-  type DomainActiveEdge System    = 'Rising
-  type DomainResetKind System     = 'Asynchronous
-  type DomainInitBehavior System  = 'Defined
-  type DomainResetPolarity System = 'ActiveHigh
+instance KnownDomain System
 @
 
 In words, \"System\" is a synthesis domain with a clock running with a period
@@ -157,8 +140,26 @@ module Clash.Explicit.Signal
   , BiSignalDefault(..)
     -- * Domain
   , Domain
-  , KnownDomain(..)
+  , ClockDomain
+  , sameDomain
+  , switchDomain
+  , switchClockDomain
+  , switchResetDomain
+  , switchEnableDomain
+  , SupportsSwitchingTo
+  , EligibleDomainSwitch
+  , KnownDomain
+  , ClockDomainOf
+  , clockDomainOfSelf
+  , KnownClockDomain(..)
   , KnownClockConfiguration
+  , KnownClockConf
+    -- ** Domain projections
+  , DomainPeriod
+  , DomainActiveEdge
+  , DomainResetKind
+  , DomainInitBehavior
+  , DomainResetPolarity
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)
@@ -321,22 +322,26 @@ import           Clash.XException
 >>> import qualified Data.List as L
 >>> :{
 data Dom2 :: Domain
-instance KnownDomain Dom2 where
-  type DomainPeriod Dom2        = 2
-  type DomainActiveEdge Dom2    = 'Rising
-  type DomainResetKind Dom2     = 'Asynchronous
-  type DomainInitBehavior Dom2  = 'Defined
-  type DomainResetPolarity Dom2 = 'ActiveHigh
+type instance ClockDomainOf Dom2 = Dom2
+instance KnownClockDomain Dom2 where
+  type ClockPeriod Dom2        = 2
+  type ClockActiveEdge Dom2    = 'Rising
+  type ClockResetKind Dom2     = 'Asynchronous
+  type ClockInitBehavior Dom2  = 'Defined
+  type ClockResetPolarity Dom2 = 'ActiveHigh
+instance KnownDomain Dom2
 :}
 
 >>> :{
 data Dom7 :: Domain
-instance KnownDomain Dom7 where
-  type DomainPeriod Dom7        = 7
-  type DomainActiveEdge Dom7    = 'Rising
-  type DomainResetKind Dom7     = 'Asynchronous
-  type DomainInitBehavior Dom7  = 'Defined
-  type DomainResetPolarity Dom7 = 'ActiveHigh
+type instance ClockDomainOf Dom7 = Dom7
+instance KnownClockDomain Dom7 where
+  type ClockPeriod Dom7        = 7
+  type ClockActiveEdge Dom7    = 'Rising
+  type ClockResetKind Dom7     = 'Asynchronous
+  type ClockInitBehavior Dom7  = 'Defined
+  type ClockResetPolarity Dom7 = 'ActiveHigh
+instance KnownDomain Dom7
 :}
 
 >>> let clk2 = clockGen @Dom2
