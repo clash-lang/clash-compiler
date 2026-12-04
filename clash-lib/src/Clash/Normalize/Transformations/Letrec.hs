@@ -34,6 +34,7 @@ import qualified Control.Monad as Monad
 import Control.Monad.Trans.Except (runExcept)
 import Control.Monad.Writer (listen)
 import Data.Bifunctor (second)
+import qualified Data.Graph as Graph
 import qualified Data.Either as Either
 import qualified Data.HashMap.Lazy as HashMap
 import Data.List ((\\))
@@ -59,17 +60,18 @@ import Clash.Core.Term
   ( Alt, CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
   , bindToList, collectArgs, collectArgsTicks, collectTicks, isLambdaBodyCtx
   , isTickCtx, mkApps, mkLams, mkTicks, Bind(..), partitionTicks
-  , stripAllTicks)
+  , stripAllTicks, TickInfo(NoDeDup), IsMultiPrim(..))
 import Clash.Core.TermInfo (isCon, isLet, isLocalVar, isTick)
 import Clash.Core.TyCon (TyConMap, tyConDataCons)
 import Clash.Core.Type
   (Type(..), TypeView(..), isClassTy, normalizeType
   , splitFunForallTy, tyView)
-import Clash.Core.Util (inverseTopSortLetBindings, mkVec, tyNatSize)
+import Clash.Core.Util
+  (inverseTopSortLetBindings, mkVec, sccLetBindings, tyNatSize)
 import Clash.Core.Var (isGlobalId)
 import Clash.Core.VarEnv
   ( InScopeSet, elemInScopeSet, emptyVarEnv, extendInScopeSetList, lookupVarEnv
-  , unionVarEnvWith, unitVarEnv, mkVarSet)
+  , unionVarEnvWith, unitVarEnv, mkVarSet, notElemVarSet)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Netlist.BlackBox.Types ()
 import Clash.Netlist.BlackBox.Util (getUsedArguments)
@@ -501,9 +503,71 @@ simpleCSEWorker (TransformContext is0 _) term (bindToList -> bndrsX) body = do
        let bndrs2 = map (second (substTm "simpleCSE.bndrs" subst)) bndrs1
            body1 = substTm "simpleCSE.body" subst body
         in changed (Letrec bndrs2 body1)
-     else
-       return term
+     else case mergeCyclic is1 bndrsX of
+       -- PROTOTYPE: the changed let-expression is offered to this worker again,
+       -- so binders that depend on the merged ones are merged in turn.
+       Just (subst2, bndrs2) ->
+         changed (Letrec (map (second (substTm "mergeCyclic.bndrs" subst2)) bndrs2)
+                         (substTm "mergeCyclic.body" subst2 body))
+       Nothing ->
+         return term
 {-# SCC simpleCSEWorker #-}
+
+-- | PROTOTYPE. Merge let-binders that are part of a feedback loop and compute
+-- the same value, e.g. the two counters in:
+--
+-- > cnt1 = register 0 (cnt1 + 1)
+-- > cnt2 = register 0 (cnt2 + 1)
+--
+-- 'reduceBinders' cannot merge these: the right-hand sides only become equal
+-- once we assume @cnt1@ and @cnt2@ are equal. So we start by assuming all
+-- binders in feedback loops are equal, and split them into groups until all
+-- binders in a group have the same right-hand side given that assumption.
+mergeCyclic :: InScopeSet -> [LetBinding] -> Maybe (Subst, [LetBinding])
+mergeCyclic is0 bndrs
+  | null merged = Nothing
+  | otherwise = Just (toSubst classes, filter ((`notElemVarSet` mergedSet) . fst) bndrs)
+ where
+  candidates =
+    [ b
+    | Graph.CyclicSCC bs <- sccLetBindings bndrs
+    , b@(_, e) <- bs
+    , let (_, _, ticks) = collectArgsTicks e
+    , NoDeDup `notElem` ticks
+    , not (isMultiResult e)
+    ]
+
+  -- The result binders of a multi-result primitive refer to themselves by
+  -- construction, see Note [MultiResult type]. They are not feedback loops.
+  isMultiResult e = case collectArgs e of
+    (Prim p, _) ->
+      primName p == Text.pack "c$multiPrimSelect" ||
+      (case primMultiResult p of { MultiResult -> True; _ -> False })
+    _ -> False
+
+  classes = refine (groupOnEq (coreTypeOf . fst) candidates)
+
+  refine cs =
+    let sub = toSubst cs
+        cs1 = concatMap (groupOnEq (substTm "mergeCyclic" sub . snd)) cs
+     in if length cs1 == length cs then cs else refine cs1
+
+  -- Replace every binder by the first binder of its group
+  toSubst cs =
+    extendIdSubstList (mkSubst is0)
+      [ (x, Var r) | ((r, _) : rest) <- cs, (x, _) <- rest ]
+
+  merged = [ x | (_ : rest) <- classes, (x, _) <- rest ]
+  mergedSet = mkVarSet merged
+
+  groupOnEq :: Eq k => (a -> k) -> [a] -> [[a]]
+  groupOnEq f = map (map snd) . List.foldl' ins [] . map (\x -> (f x, x))
+   where
+    ins [] kx = [[kx]]
+    ins (g@((k, _) : _) : gs) kx@(k1, _)
+      | k == k1 = (g <> [kx]) : gs
+      | otherwise = g : ins gs kx
+    ins ([] : gs) kx = ins gs kx
 
 -- | Ensure that top-level lambda's eventually bind a let-expression of which
 -- the body is a variable-reference.
