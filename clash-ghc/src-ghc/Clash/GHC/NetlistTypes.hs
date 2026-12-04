@@ -21,7 +21,7 @@ where
 import Data.Coerce                      (coerce)
 import Data.Functor.Identity            (Identity (..))
 import Data.Map                         (insert)
-import Data.Text                        (pack)
+import Data.Text                        (pack, unpack)
 import Data.Text.Extra                  (showt)
 import Control.Arrow                    (second)
 import Control.Monad                    (unless, void)
@@ -46,10 +46,10 @@ import Language.Haskell.TH.Syntax       (showName)
 import Clash.Driver.Types               (KnownDomainTyConUniques(..))
 import Clash.Core.DataCon               (DataCon (..))
 import Clash.Core.Name                  (Name (..))
-import Clash.Core.Pretty                (PrettyOptions(..), showPpr, showPpr')
-import Clash.Core.TyCon                 (TyConMap, tyConDataCons, tyConName)
+import Clash.Core.Pretty                (showPpr)
+import Clash.Core.TyCon                 (TyCon(PromotedDataCon), TyConMap, tyConDataCons, tyConName)
 import Clash.Core.Type
-  ( LitTy (..), Type (..), TypeView (..)
+  ( ConstTy(..), LitTy (..), Type (..), TypeView (..)
   , tyView, mkTyConApp
   )
 import Clash.GHC.Domain (isEmptyDomain, normalizeDomain, normalizeDomainBounded)
@@ -67,6 +67,7 @@ import Clash.Annotations.BitRepresentation.Internal
   (CustomReprs)
 import Clash.Signal.Internal (VClockDomainConfiguration(..))
 import qualified Clash.Signal.Internal as Signal
+import Clash.Signal.Internal.Name (DomainName(..), renderDomainName)
 
 ghcTypeToHWType
   :: Maybe KnownDomainTyConUniques
@@ -342,9 +343,21 @@ liftE
   -> ExceptT e (MaybeT m) a
 liftE = mapExceptT (MaybeT . pure . Just . coerce)
 
+-- The manifest and ~TAG use the same qualified marker and nominal indices.
 domTag :: Monad m => TyConMap -> Type -> ExceptT String (MaybeT m) String
-domTag _ (LitTy (SymTy tag)) = pure tag
-domTag _ ty = pure $ showPpr' minBound { useStableNames = True } ty
+domTag tcm = fmap renderDomainName . tag
+ where
+  tag (AppTy f x) = DomainApp <$> tag f <*> tag x
+  tag (ConstTy (TyCon tc)) =
+    let promoted = case UniqMap.lookup tc tcm of
+          Just PromotedDataCon{} -> "'"
+          _ -> ""
+    in pure (DomainName (promoted ++ unpack (nameStable tc)))
+  tag (LitTy (SymTy s)) = pure (DomainName (show s))
+  tag (LitTy (CharTy c)) = pure (DomainName (show c))
+  tag (LitTy (NumTy n)) = pure (DomainName (show n))
+  tag (AnnType _ t) = tag t
+  tag t = throwE $ "Cannot name unresolved clock domain type: " ++ showPpr t
 
 domPeriod :: Monad m => Type -> ExceptT String (MaybeT m) Natural
 domPeriod (LitTy (NumTy period)) = pure (fromInteger period)
