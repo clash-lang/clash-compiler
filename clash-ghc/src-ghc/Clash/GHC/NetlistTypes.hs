@@ -24,8 +24,9 @@ import Data.Map                         (insert)
 import Data.Text                        (pack)
 import Data.Text.Extra                  (showt)
 import Control.Arrow                    (second)
-import Control.Monad                    (unless)
+import Control.Monad                    (unless, void)
 import Control.Monad.State.Strict       (State, modify)
+import Control.Monad.Trans.Class        (lift)
 import Control.Monad.Trans.Except
   (Except, ExceptT (..), mapExceptT, runExceptT, throwE)
 import Control.Monad.Trans.Maybe        (MaybeT (..))
@@ -51,7 +52,7 @@ import Clash.Core.Type
   ( LitTy (..), Type (..), TypeView (..)
   , tyView, mkTyConApp
   )
-import Clash.GHC.Domain (isEmptyDomain, normalizeDomain)
+import Clash.GHC.Domain (isEmptyDomain, normalizeDomain, normalizeDomainBounded)
 import Clash.Core.Util                  (tyNatSize)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Netlist.Util               (coreTypeToHWType, stripFiltered)
@@ -87,6 +88,12 @@ ghcTypeToHWType mkdtcus iw = go
 
     domCfg m = domainConfig (pure . normalizeDomain m) mkdtcus m
 
+    -- Signals and bidirectional pins need no dictionary to carry data.
+    -- Record their physical clock only when all its properties resolve.
+    recordSignalDomain m dom = lift $ lift $ void $ runMaybeT $ runExceptT $ do
+      let normalize = liftMaybe . normalizeDomainBounded 10000 m
+      domainConfig normalize mkdtcus m Logical dom Clock
+
     go ::
       CustomReprs ->
       TyConMap ->
@@ -97,7 +104,14 @@ ghcTypeToHWType mkdtcus iw = go
       return (FilteredHWType (Annotated attrs typ') areVoids)
 
     go reprs m ty@(tyView -> TyConApp tc args) = runMaybeT . runExceptT $
-      let occ = nameOcc tc in
+      let occ = nameOcc tc
+          biSignal wrap = case args of
+            [_, dom, szTy] -> do
+              recordSignalDomain m dom
+              sz <- liftE (tyNatSize m szTy)
+              returnN (wrap (BitVector (fromInteger sz)))
+            _ -> throwE $ $(curLoc) ++ show occ ++ " TC has unexpected amount of arguments"
+      in
       if | occ == showt ''Int8                  -> returnN (Signed 8)
          | occ == showt ''Int16                 -> returnN (Signed 16)
          | occ == showt ''Int32                 -> returnN (Signed 32)
@@ -158,24 +172,15 @@ ghcTypeToHWType mkdtcus iw = go
          | occ `elem` ["GHC.Prim.~#", "GHC.Internal.Prim.~#"]
                                                -> returnN (Void Nothing)
 
-         | occ == "Clash.Signal.Internal.Signal" ->
-             ExceptT $ MaybeT $ Just <$> coreTypeToHWType go reprs m (args !! 1)
+         | occ == "Clash.Signal.Internal.Signal", [dom, el] <- args -> do
+             recordSignalDomain m dom
+             ExceptT $ MaybeT $ Just <$> coreTypeToHWType go reprs m el
 
-         | occ == "Clash.Signal.BiSignal.BiSignalIn" -> do
-             szTy <- case args of
-               [_, _, szTy] -> pure szTy
-               _ -> throwE $ $(curLoc) ++ "BiSignalIn TC has unexpected amount of arguments"
-             let fType ty1 = FilteredHWType ty1 []
-             (fType . BiDirectional In . BitVector . fromInteger) <$>
-               liftE (tyNatSize m szTy)
+         | occ == "Clash.Signal.BiSignal.BiSignalIn" ->
+             biSignal (BiDirectional In)
 
-         | occ == "Clash.Signal.BiSignal.BiSignalOut" -> do
-             szTy <- case args of
-               [_, _, szTy] -> pure szTy
-               _ -> throwE $ $(curLoc) ++ "BiSignalOut TC has unexpected amount of arguments"
-             let fType ty1 = FilteredHWType ty1 []
-             (fType . Void . Just . BiDirectional Out . BitVector . fromInteger) <$>
-               liftE (tyNatSize m szTy)
+         | occ == "Clash.Signal.BiSignal.BiSignalOut" ->
+             biSignal (Void . Just . BiDirectional Out)
 
          -- XXX: this is a hack to get a KnownDomain from a KnownClockConfiguration.
          -- Constraint-tuple type constructors are internal names that move
@@ -373,7 +378,11 @@ fromType tyNm constrs ty =
 
 data DomainKind = Logical | Physical
 
+liftMaybe :: Monad m => Maybe a -> ExceptT e (MaybeT m) a
+liftMaybe = ExceptT . MaybeT . pure . fmap Right
+
 -- Bare clock ports need the same checks as a KnownClockDomain dictionary.
+-- Signal-only metadata uses bounded normalization and may omit the clock.
 domainConfig ::
   (Type -> ExceptT String (MaybeT (State TTState)) Type) ->
   Maybe KnownDomainTyConUniques ->

@@ -3,8 +3,10 @@ module ClockConfiguration where
 import Clash.Explicit.Prelude
 import Clash.Annotations.Primitive (Primitive(..), HDL(Verilog))
 import Clash.Signal.Internal (ClockN)
+import qualified Clash.Driver.Manifest as Manifest
 import Control.Monad (unless)
 import Data.List (isInfixOf)
+import qualified Prelude as P
 import System.Environment (getArgs)
 import System.FilePath ((</>))
 
@@ -14,8 +16,16 @@ data Tagged a
 type instance ClockDomainOf (Tagged a) = a
 instance KnownClockDomain a => KnownDomain (Tagged a)
 
-topEntity :: Clock (Tagged Fast) -> Signal (Tagged Fast) Bool -> Signal (Tagged Fast) Bool
-topEntity clk x = delay clk enableGen False x
+createClockDomain vSystem{vName="SignalOnly", vPeriod=27123}
+data Wire
+type instance ClockDomainOf Wire = SignalOnly
+data Unclocked
+
+topEntity
+  :: Clock (Tagged Fast) -> Signal (Tagged Fast) Bool
+  -> Signal Wire Bool -> Signal Unclocked Bool
+  -> (Signal (Tagged Fast) Bool, Signal Wire Bool, Signal Unclocked Bool)
+topEntity clk x wire spare = (delay clk enableGen False x, wire, spare)
 {-# ANN topEntity (defSyn "topEntity") #-}
 
 -- A ClockN port must still be an HDL wire after the change to its Haskell representation.
@@ -40,3 +50,6 @@ mainVerilog = do
   check (dir </> "topEntity.v") "negedge clk"
   check (dir </> "topEntity.sdc") "-period 5.000 -waveform {0.000 2.500}"
   check (root </> show 'clockPort </> "clockPort.v") "assign result = clkN;"
+  Just manifest <- Manifest.readManifest (dir </> Manifest.manifestFilename)
+  unless (P.any ((== 27123) . vPeriod) (Manifest.domains manifest)) $
+    fail "Missing configuration for the signal-only clock"
