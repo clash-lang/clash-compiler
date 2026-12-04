@@ -46,9 +46,13 @@ module Clash.Signal.Internal
   , Domain
   , sameDomain
   , switchDomain
+  , switchDomain#
   , switchClockDomain
+  , switchClockDomain#
   , switchResetDomain
+  , switchResetDomain#
   , switchEnableDomain
+  , switchEnableDomain#
   , KnownDomain(..)
   , KnownClockConf
   , KnownClockConfiguration
@@ -814,30 +818,66 @@ type EligibleDomainSwitch domA domB =
 switchDomain ::
   EligibleDomainSwitch domA domB =>
   Signal domA a -> Signal domB a
-switchDomain ~(x :- xr) = x :- switchDomain xr
-{-# OPAQUE switchDomain #-}
-{-# ANN switchDomain hasBlackBox #-}
+switchDomain = switchDomain#
+
+-- | Primitive for 'switchDomain'. Note that this function is only safe to
+-- use when the constraints of 'switchDomain' hold; it is not part of the
+-- public API.
+switchDomain# :: Signal domA a -> Signal domB a
+switchDomain# ~(x :- xr) = x :- switchDomain# xr
+{-# OPAQUE switchDomain# #-}
+{-# ANN switchDomain# hasBlackBox #-}
 
 -- | Switches the domain of a clock. See 'switchDomain' for further
 -- details on domain switching in particular.
 switchClockDomain ::
   EligibleDomainSwitch domA domB =>
   Clock domA -> Clock domB
-switchClockDomain (Clock c) = Clock $ fmap switchDomain c
+switchClockDomain = switchClockDomain#
+
+-- | Primitive for 'switchClockDomain'. Note that this function is only safe
+-- to use when the constraints of 'switchClockDomain' hold; it is not part of
+-- the public API.
+switchClockDomain# :: Clock domA -> Clock domB
+switchClockDomain# (Clock c) = Clock $ fmap go c
+ where
+  go ~(x :- xr) = x :- go xr
+{-# OPAQUE switchClockDomain# #-}
+{-# ANN switchClockDomain# hasBlackBox #-}
 
 -- | Switches the domain of a reset. See 'switchDomain' for further
 -- details on domain switching in particular.
 switchResetDomain ::
   EligibleDomainSwitch domA domB =>
   Reset domA -> Reset domB
-switchResetDomain (Reset r) = Reset $ switchDomain r
+switchResetDomain = switchResetDomain#
+
+-- | Primitive for 'switchResetDomain'. Note that this function is only safe
+-- to use when the constraints of 'switchResetDomain' hold; it is not part of
+-- the public API.
+switchResetDomain# :: Reset domA -> Reset domB
+switchResetDomain# (Reset r) = Reset $ go r
+ where
+  go ~(x :- xr) = x :- go xr
+{-# OPAQUE switchResetDomain# #-}
+{-# ANN switchResetDomain# hasBlackBox #-}
 
 -- | Switches the domain of an enable. See 'switchDomain' for further
 -- details on domain switching in particular.
 switchEnableDomain ::
   EligibleDomainSwitch domA domB =>
   Enable domA -> Enable domB
-switchEnableDomain (Enable e) = Enable $ switchDomain e
+switchEnableDomain = switchEnableDomain#
+
+-- | Primitive for 'switchEnableDomain'. Note that this function is only safe
+-- to use when the constraints of 'switchEnableDomain' hold; it is not part of
+-- the public API.
+switchEnableDomain# :: Enable domA -> Enable domB
+switchEnableDomain# (Enable e) = Enable $ go e
+ where
+  go ~(x :- xr) = x :- go xr
+{-# OPAQUE switchEnableDomain# #-}
+{-# ANN switchEnableDomain# hasBlackBox #-}
 
 infixr 5 :-
 {- | Clash has synchronous 'Signal's in the form of:
