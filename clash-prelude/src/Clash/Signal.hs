@@ -22,7 +22,7 @@ behavior of certain aspects of memory elements in it. More specifically, a
 domain looks like:
 
 @
-'DomainConfiguration'
+'ClockDomainConfiguration'
   { _name :: 'Domain'
   -- ^ Domain name
   , _period :: 'Clash.Promoted.Nat.Nat'
@@ -59,7 +59,7 @@ asynchronously to changes in their resets, and have defined power up values
 if applicable.
 
 In order to create a new domain, you don't have to instantiate it explicitly.
-Instead, you can have 'createDomain' create a domain for you. You can also use
+Instead, you can have 'createClockDomain' create a domain for you. You can also use
 the same function to subclass existing domains.
 
 * __NB__: \"Bad things\"™  happen when you actually use a clock period of @0@,
@@ -96,7 +96,7 @@ module Clash.Signal
   , switchResetDomain
   , switchEnableDomain
   , KnownDomain(..)
-  , KnownConfiguration
+  , KnownClockConfiguration
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)
@@ -105,8 +105,8 @@ module Clash.Signal
   , SResetKind(..)
   , ResetPolarity(..)
   , SResetPolarity(..)
-  , DomainConfiguration(..)
-  , SDomainConfiguration(..)
+  , ClockDomainConfiguration(..)
+  , SClockDomainConfiguration(..)
   , SupportsSwitchingTo
   , EligibleDomainSwitch
     -- *** Convenience types
@@ -135,11 +135,11 @@ module Clash.Signal
   , vIntelSystem
   , vXilinxSystem
     -- ** Domain utilities
-  , VDomainConfiguration(..)
-  , vDomain
-  , knownDomain
-  , createDomain
-  , knownVDomain
+  , VClockDomainConfiguration(..)
+  , vClockDomain
+  , knownClockDomain
+  , createClockDomain
+  , knownVClockDomain
   , clockPeriod
   , activeEdge
   , resetKind
@@ -294,7 +294,7 @@ import           Clash.Signal.Internal hiding
   (sample, sample_lazy, sampleN, sampleN_lazy, simulate, simulate_lazy, testFor,
    signalAutomaton)
 import           Clash.Signal.Internal.Ambiguous
-  (knownVDomain, clockPeriod, activeEdge, resetKind, initBehavior, resetPolarity)
+  (knownVClockDomain, clockPeriod, activeEdge, resetKind, initBehavior, resetPolarity)
 import           Clash.XException      (NFDataX, ShowX)
 
 {- $setup

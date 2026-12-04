@@ -37,10 +37,10 @@ genDigest = Base16.encode . Text.encodeUtf8 . coerce @ArbitraryText <$> Q.arbitr
 genString :: Q.Gen FilePath
 genString = Text.unpack . coerce @ArbitraryText <$> Q.arbitrary
 
-genDomain :: Q.Gen VDomainConfiguration
+genDomain :: Q.Gen VClockDomainConfiguration
 genDomain = do
   nm <- coerce @(Q.Gen ArbitraryText) Q.arbitrary
-  VDomainConfiguration
+  VClockDomainConfiguration
     <$> pure (Text.unpack nm)
     <*> (fromIntegral @Int . abs <$> Q.arbitraryBoundedIntegral)
     <*> Q.elements [Rising, Falling]

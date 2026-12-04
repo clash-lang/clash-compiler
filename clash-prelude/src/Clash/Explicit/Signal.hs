@@ -23,7 +23,7 @@ behavior of certain aspects of memory elements in it. More specifically, a
 domain looks like:
 
 @
-'DomainConfiguration'
+'ClockDomainConfiguration'
   { _name:: 'GHC.TypeLits.Symbol'
   -- ^ Domain name
   , _period :: 'GHC.TypeLits.Nat'
@@ -60,7 +60,7 @@ of the clock, can be reset asynchronously with regards to the clock, and have
 defined power up values if applicable.
 
 In order to create a new domain, you don't have to instantiate it explicitly.
-Instead, you can have 'createDomain' create a domain for you. You can also use
+Instead, you can have 'createClockDomain' create a domain for you. You can also use
 the same function to subclass existing domains.
 
 * __NB__: \"Bad things\"™  happen when you actually use a clock period of @0@,
@@ -86,8 +86,8 @@ types are encoded in a synthesis domain. For the following examples we assume
 the following exist:
 
 @
-'createDomain' 'vSystem'{vName=\"SyncExample\", vResetKind='Synchronous'}
-'createDomain' 'vSystem'{vName=\"AsyncExample\", vResetKind='Asynchronous'}
+'createClockDomain' 'vSystem'{vName=\"SyncExample\", vResetKind='Synchronous'}
+'createClockDomain' 'vSystem'{vName=\"AsyncExample\", vResetKind='Asynchronous'}
 @
 
 See the previous section on how to use domains.
@@ -158,7 +158,7 @@ module Clash.Explicit.Signal
     -- * Domain
   , Domain
   , KnownDomain(..)
-  , KnownConfiguration
+  , KnownClockConfiguration
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)
@@ -167,8 +167,8 @@ module Clash.Explicit.Signal
   , SResetKind(..)
   , ResetPolarity(..)
   , SResetPolarity(..)
-  , DomainConfiguration(..)
-  , SDomainConfiguration(..)
+  , ClockDomainConfiguration(..)
+  , SClockDomainConfiguration(..)
     -- *** Convenience types #conveniencetypes#
     -- $conveniencetypes
 
@@ -195,11 +195,11 @@ module Clash.Explicit.Signal
   , vIntelSystem
   , vXilinxSystem
     -- ** Domain utilities
-  , VDomainConfiguration(..)
-  , vDomain
-  , knownDomain
-  , createDomain
-  , knownVDomain
+  , VClockDomainConfiguration(..)
+  , vClockDomain
+  , knownClockDomain
+  , createClockDomain
+  , knownVClockDomain
   , clockPeriod
   , activeEdge
   , resetKind
@@ -307,7 +307,7 @@ import           Clash.Signal.Bundle
 import           Clash.Signal.BiSignal
 import           Clash.Signal.Internal
 import           Clash.Signal.Internal.Ambiguous
-  (knownVDomain, clockPeriod, activeEdge, resetKind, initBehavior, resetPolarity)
+  (knownVClockDomain, clockPeriod, activeEdge, resetKind, initBehavior, resetPolarity)
 import qualified Clash.Sized.Vector
 import           Clash.XException
   (NFDataX, deepErrorX, fromJustX, seqX, ShowX(..))
@@ -448,7 +448,7 @@ systemResetGen = resetGen
 -- The 'unsafeSynchronizer' works in such a way that, given 2 clocks:
 --
 -- @
--- createDomain vSystem{vName=\"Dom7\", vPeriod=7}
+-- createClockDomain vSystem{vName=\"Dom7\", vPeriod=7}
 --
 -- clk7 :: 'Clock' Dom7
 -- clk7 = 'clockGen'
@@ -460,7 +460,7 @@ systemResetGen = resetGen
 -- and
 --
 -- @
--- createDomain vSystem{vName=\"Dom2\", vPeriod=2}
+-- createClockDomain vSystem{vName=\"Dom2\", vPeriod=2}
 --
 -- clk2 :: 'Clock' Dom2
 -- clk2 = 'clockGen'

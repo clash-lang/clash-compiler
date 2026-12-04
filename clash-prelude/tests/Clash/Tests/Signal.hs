@@ -35,12 +35,12 @@ import           Control.Exception              (evaluate)
 import           Test.Tasty
 import           Test.Tasty.HUnit
 
-createDomain vSystem{vName="H11", vPeriod=hzToPeriod 11}
-createDomain vSystem{vName="H77", vPeriod=hzToPeriod 77}
+createClockDomain vSystem{vName="H11", vPeriod=hzToPeriod 11}
+createClockDomain vSystem{vName="H77", vPeriod=hzToPeriod 77}
 
-createDomain vSystem{vName="F1", vPeriod=20}
-createDomain vSystem{vName="DDR10", vPeriod=10}
-createDomain vSystem{vName="F6", vPeriod=250}
+createClockDomain vSystem{vName="F1", vPeriod=20}
+createClockDomain vSystem{vName="DDR10", vPeriod=10}
+createClockDomain vSystem{vName="F6", vPeriod=250}
 
 main :: IO ()
 main = defaultMain tests
