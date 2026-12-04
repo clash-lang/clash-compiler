@@ -77,7 +77,6 @@ data KnownDomainTyConUniques = KnownDomainTyConUniques
   , domainResetKindTCU      :: Unique
   , domainInitBehaviorTCU   :: Unique
   , domainResetPolarityTCU  :: Unique
-  , domainPeriodFractionTCU :: Unique
   }
 
 data ClashDesign = ClashDesign

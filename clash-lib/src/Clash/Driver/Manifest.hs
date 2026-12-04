@@ -64,7 +64,7 @@ import qualified Clash.Netlist.Types as Netlist
 import qualified Clash.Netlist.Id as Id
 import           Clash.Netlist.Util (typeSize)
 import           Clash.Primitives.Util (hashCompiledPrimMap)
-import           Clash.Signal (VDomainConfiguration(..), Period(..))
+import           Clash.Signal (VDomainConfiguration(..))
 import           Clash.Util.Graph (callGraphBindings)
 
 data PortDirection
@@ -233,7 +233,7 @@ instance ToJSON Manifest where
       , "domains" .= Map.fromList
         [ ( vName
           , Aeson.object
-            [ "period" .= ((\(Period p) -> p) vPeriod)
+            [ "period" .= vPeriod
             , "active_edge" .= show vActiveEdge
             , "reset_kind" .= show vResetKind
             , "init_behavior" .= show vInitBehavior
@@ -297,7 +297,7 @@ instance FromJSON Manifest where
     parseDomain nm v =
       VDomainConfiguration
         <$> pure (Text.unpack nm)
-        <*> (Period <$> (v .: "period"))
+        <*> (v .: "period")
         <*> parseWithRead "active_edge" v
         <*> parseWithRead "reset_kind" v
         <*> parseWithRead "init_behavior" v

@@ -21,7 +21,6 @@ where
 import Data.Coerce                      (coerce)
 import Data.Functor.Identity            (Identity (..))
 import Data.Map                         (insert)
-import Data.Ratio                       ((%))
 import Data.Text                        (pack)
 import Data.Text.Extra                  (showt)
 import Control.Arrow                    (second)
@@ -64,7 +63,7 @@ import Clash.Util                       (curLoc)
 import Clash.Annotations.BitRepresentation.Internal
   (CustomReprs)
 import Clash.Signal.Internal
-  (KnownDomain, VDomainConfiguration(..), Period(..))
+  (KnownDomain, VDomainConfiguration(..))
 
 ghcTypeToHWType
   :: Maybe KnownDomainTyConUniques
@@ -197,7 +196,7 @@ ghcTypeToHWType mkdtcus iw = go
          , [dom] <- args
          , [dc] <- tyConDataCons (UniqMap.find tc m)
          , [ _typeable          , _knownNat           , _positiveNat
-           , _knownFraction     , _knownActiveEdge    , _knownResetKind
+           , _knownActiveEdge    , _knownResetKind
            , _knownInitBehavior , _knownResetPolarity
            ] <- substArgTys dc args
          -> domCfg mkdtcus m dom $ Void . Just . KnownDomain
@@ -340,27 +339,12 @@ domTag m (coreView1 m -> Just ty) = domTag m ty
 domTag _ (LitTy (SymTy tag)) = pure tag
 domTag _ ty = pure $ showPpr' minBound { useStableNames = True } ty
 
-domPeriod :: Monad m => TyConMap -> Type -> ExceptT String (MaybeT m) Period
+domPeriod :: Monad m => TyConMap -> Type -> ExceptT String (MaybeT m) Natural
 domPeriod m (coreView1 m -> Just ty) = domPeriod m ty
 domPeriod _ (LitTy (NumTy period)) = pure $ fromInteger period
 domPeriod _ ty = throwE
   $ "Internal error. Cannot translate domain period:\n"
  ++ showPpr ty
-
-domPeriodFraction ::
-  Monad m =>
-  TyConMap ->
-  Type ->
-  ExceptT String (MaybeT m) Period
-domPeriodFraction m (coreView1 m -> Just ty) = domPeriodFraction m ty
-domPeriodFraction _ (tyView -> TyConApp tc [_, nTy, dTy])
-  | nameOcc tc == "GHC.Internal.Real.:%"
-  , LitTy (NumTy n) <- nTy, n >= 0
-  , LitTy (NumTy d) <- dTy, d >  0
-  = pure $ Period $ fromInteger n % fromInteger d
-domPeriodFraction _ ty = throwE
-  $ "Internal error. Cannot translate domain period fraction:\n"
- ++ show (tyView ty)
 
 fromType
   :: Monad m
@@ -397,19 +381,17 @@ domCfg ::
 domCfg mkdTCUs m dom c
   | Just KnownDomainTyConUniques{..} <- mkdTCUs
   , Just periodTy   <- resolve domainPeriodTCU
-  , Just fracTy     <- resolve domainPeriodFractionTCU
   , Just edgeTy     <- resolve domainActiveEdgeTCU
   , Just rstKindTy  <- resolve domainResetKindTCU
   , Just initTy     <- resolve domainInitBehaviorTCU
   , Just polarityTy <- resolve domainResetPolarityTCU
   = do vName          <- domTag m dom
        period         <- domPeriod m periodTy
-       frac           <- domPeriodFraction m fracTy
        vActiveEdge    <- domEdge m edgeTy
        vResetKind     <- domResetKind m rstKindTy
        vInitBehavior  <- domInitBehavior m initTy
        vResetPolarity <- domResetPolarity m polarityTy
-       let vPeriod = period + frac
+       let vPeriod = period
            conf = VDomainConfiguration{..}
        modify $ second $ insert dom conf
        return $ FilteredHWType (c conf) []

@@ -596,11 +596,7 @@ renderElem b (Period n) = do
   let (_, ty, _) = bbInputs b !! n
   case stripVoid ty of
     KnownDomain dom ->
-      -- TODO: better utilize the fact that periods are of type
-      -- rational now. We should not rely on blindly appending `0`s in
-      -- the primitive files for creating a multiple of the period any
-      -- more, but use more precise numbers instead.
-      return $ const $ Text.pack $ show $ toInteger $ vPeriod dom
+      return $ const $ Text.pack $ show (vPeriod dom)
     _ ->
       error $ $(curLoc) ++ "Period: Expected `KnownDomain` or `KnownConfiguration`, not: " ++ show ty
 
@@ -608,8 +604,8 @@ renderElem _ LongestPeriod = do
   doms <- domainConfigurations
   -- Longest period with a minimum of 100 ns, see:
   -- https://github.com/clash-lang/clash-compiler/issues/2455
-  let longestPeriod = maximum (100_000 : fmap (ceiling . vPeriod) (Map.elems doms))
-  return (const (Text.pack (show @Integer longestPeriod)))
+  let longestPeriod = maximum (100_000 : fmap vPeriod (Map.elems doms))
+  return (const (Text.pack (show longestPeriod)))
 
 renderElem b (Tag n) = do
   let (_, ty, _) = bbInputs b !! n

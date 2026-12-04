@@ -675,8 +675,7 @@ loadModules startAction useColor hdl modName dflagsM idirs = do
             if qualifiedNameString (FamInstEnv.fi_fam inst) `elem`
                  map show [ ''DomainPeriod         , ''DomainActiveEdge
                           , ''DomainResetKind      , ''DomainInitBehavior
-                          , ''DomainResetPolarity  , ''DomainPeriodFraction
-                          , ''DomainPeriodFraction
+                          , ''DomainResetPolarity
                           ]
             then UniqDSet.addOneToUniqDSet s
                    $ FamInstEnv.famInstTyCon inst
@@ -686,7 +685,6 @@ loadModules startAction useColor hdl modName dflagsM idirs = do
           | [ domainActiveEdgeTC
              , domainInitBehaviorTC
              , domainPeriodTC
-             , domainPeriodFractionTC
              , domainResetKindTC
              , domainResetPolarityTC
              ] <- knownTyCons
@@ -696,7 +694,6 @@ loadModules startAction useColor hdl modName dflagsM idirs = do
              , domainResetKindTCU      = fromTC domainResetKindTC
              , domainInitBehaviorTCU   = fromTC domainInitBehaviorTC
              , domainResetPolarityTCU  = fromTC domainResetPolarityTC
-             , domainPeriodFractionTCU = fromTC domainPeriodFractionTC
              }
           | otherwise = Nothing
          where
