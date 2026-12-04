@@ -203,6 +203,8 @@ where
 
 import Data.IORef                 (IORef, atomicModifyIORef, newIORef, readIORef)
 import Type.Reflection            (Typeable, typeRep)
+import Clash.Signal.Internal.Name (renderDomainName)
+import Clash.Signal.Internal.Reflection (typeRepDomainName)
 import Control.Arrow.Transformer.Automaton
 import Control.Applicative        (liftA3)
 import Control.DeepSeq            (NFData)
@@ -723,7 +725,10 @@ data XilinxSystem
 data VClockDomainConfiguration
   = VClockDomainConfiguration
   { vName :: String
-  -- ^ Corresponds to '_name' of 'ClockDomainConfiguration'
+  -- ^ Unique, qualified name of the physical clock domain, including type and
+  -- kind arguments. Matches the compiler's manifest keys and blackbox @~TAG@.
+  -- When passed to 'createDomain', override this with the desired Haskell
+  -- type name instead.
   , vPeriod :: Natural
   -- ^ Corresponds to '_period' of 'ClockDomainConfiguration'
   , vActiveEdge :: ActiveEdge
@@ -745,7 +750,7 @@ vClockDomain ::
   SClockDomainConfiguration cdom conf ->
   VClockDomainConfiguration
 vClockDomain cfg@SClockDomainConfiguration{} = VClockDomainConfiguration
-  { vName = show $ typeRep @cdom
+  { vName = renderDomainName (typeRepDomainName (typeRep @cdom))
   , vPeriod = snatToNum cfg.sPeriod
   , vActiveEdge = case cfg.sActiveEdge of
       SRising -> Rising
@@ -760,6 +765,8 @@ vClockDomain cfg@SClockDomainConfiguration{} = VClockDomainConfiguration
       SActiveHigh -> ActiveHigh
       SActiveLow -> ActiveLow
   }
+{-# OPAQUE vClockDomain #-}
+{-# ANN vClockDomain dontTranslate #-}
 
 -- TODO: Function might reject valid type names. Figure out what's allowed.
 isValidClockDomainName :: String -> Bool
