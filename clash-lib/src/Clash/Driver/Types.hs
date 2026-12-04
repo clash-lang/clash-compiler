@@ -69,7 +69,7 @@ data ClashEnv = ClashEnv
   , envPrimitives  :: CompiledPrimMap
   , envCustomReprs :: CustomReprs
   , envDomainTCUs  :: Maybe KnownDomainTyConUniques
-  }
+  } deriving (Generic, NFData)
 
 data KnownDomainTyConUniques = KnownDomainTyConUniques
   { clockDomainOfTCU       :: Unique
@@ -78,7 +78,7 @@ data KnownDomainTyConUniques = KnownDomainTyConUniques
   , clockResetKindTCU      :: Unique
   , clockInitBehaviorTCU   :: Unique
   , clockResetPolarityTCU  :: Unique
-  }
+  } deriving (Generic, NFData)
 
 data ClashDesign = ClashDesign
   { designEntities :: [TopEntityT]
