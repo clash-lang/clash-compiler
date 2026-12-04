@@ -72,11 +72,12 @@ data ClashEnv = ClashEnv
   }
 
 data KnownDomainTyConUniques = KnownDomainTyConUniques
-  { domainPeriodTCU         :: Unique
-  , domainActiveEdgeTCU     :: Unique
-  , domainResetKindTCU      :: Unique
-  , domainInitBehaviorTCU   :: Unique
-  , domainResetPolarityTCU  :: Unique
+  { clockDomainOfTCU       :: Unique
+  , clockPeriodTCU         :: Unique
+  , clockActiveEdgeTCU     :: Unique
+  , clockResetKindTCU      :: Unique
+  , clockInitBehaviorTCU   :: Unique
+  , clockResetPolarityTCU  :: Unique
   }
 
 data ClashDesign = ClashDesign

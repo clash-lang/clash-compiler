@@ -24,6 +24,7 @@ import Data.Map                         (insert)
 import Data.Text                        (pack)
 import Data.Text.Extra                  (showt)
 import Control.Arrow                    (second)
+import Control.Monad                    (unless)
 import Control.Monad.State.Strict       (State, modify)
 import Control.Monad.Trans.Except
   (Except, ExceptT (..), mapExceptT, runExceptT, throwE)
@@ -48,9 +49,10 @@ import Clash.Core.Pretty                (PrettyOptions(..), showPpr, showPpr')
 import Clash.Core.TyCon                 (TyConMap, tyConDataCons, tyConName)
 import Clash.Core.Type
   ( LitTy (..), Type (..), TypeView (..)
-  , coreView, coreView1, tyView, mkTyConApp, normalizeType
+  , tyView, mkTyConApp
   )
-import Clash.Core.Util                  (tyNatSize, substArgTys)
+import Clash.GHC.Domain (isEmptyDomain, normalizeDomain)
+import Clash.Core.Util                  (tyNatSize)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Netlist.Util               (coreTypeToHWType, stripFiltered)
 import Clash.Netlist.Types
@@ -62,12 +64,12 @@ import Clash.Util                       (curLoc)
 
 import Clash.Annotations.BitRepresentation.Internal
   (CustomReprs)
-import Clash.Signal.Internal
-  (KnownDomain, VClockDomainConfiguration(..))
+import Clash.Signal.Internal (VClockDomainConfiguration(..))
+import qualified Clash.Signal.Internal as Signal
 
 ghcTypeToHWType
   :: Maybe KnownDomainTyConUniques
-  -- ^ TyCon uniques of the type families associated with KnownDomain
+  -- ^ TyCon uniques of the families used to resolve a domain's clock configuration
   -> Int
   -- ^ Integer width. The width Clash assumes an Integer to be (instead of it
   -- begin an arbitrarily large, runtime sized construct).
@@ -82,6 +84,8 @@ ghcTypeToHWType mkdtcus iw = go
   where
     -- returnN :: HWType ->
     returnN t = return (FilteredHWType t [])
+
+    domCfg m = domainConfig (pure . normalizeDomain m) mkdtcus m
 
     go ::
       CustomReprs ->
@@ -181,10 +185,10 @@ ghcTypeToHWType mkdtcus iw = go
                       , "GHC.Classes.CTuple2", "GHC.Internal.Classes.CTuple2"
                       ]
          , [arg0@(tyView -> TyConApp kdNm _), arg1] <- args
-         , nameOcc kdNm == showt ''KnownDomain
+         , nameOcc kdNm == showt ''Signal.KnownDomain
          -> case tyView arg1 of
                 TyConApp kdNm1 _
-                  | nameOcc kdNm1 == showt ''KnownDomain
+                  | nameOcc kdNm1 == showt ''Signal.KnownDomain
                   -> do let stripVoid (Void (Just t)) = t
                             stripVoid t = t
                         k1 <- (stripVoid . stripFiltered) <$> ExceptT (MaybeT (go reprs m arg0))
@@ -194,28 +198,27 @@ ghcTypeToHWType mkdtcus iw = go
 
          | occ == "Clash.Signal.Internal.KnownDomain"
          , [dom] <- args
-         , [dc] <- tyConDataCons (UniqMap.find tc m)
-         , [ _typeable          , _knownNat           , _positiveNat
-           , _knownActiveEdge    , _knownResetKind
-           , _knownInitBehavior , _knownResetPolarity
-           ] <- substArgTys dc args
-         -> domCfg mkdtcus m dom $ Void . Just . KnownDomain
+         -> domCfg m Logical dom $ Void . Just . KnownDomain
+
+         | occ == showt ''Signal.KnownClockDomain
+         , [cdom] <- args
+         -> domCfg m Physical cdom $ Void . Just . KnownDomain
 
          | occ == "Clash.Signal.Internal.Clock"
          , [dom] <- args
-         -> domCfg mkdtcus m dom Clock
+         -> domCfg m Logical dom Clock
 
          | occ == "Clash.Signal.Internal.ClockN"
          , [dom] <- args
-         -> domCfg mkdtcus m dom ClockN
+         -> domCfg m Logical dom ClockN
 
          | occ == "Clash.Signal.Internal.Reset"
          , [dom] <- args
-         -> domCfg mkdtcus m dom Reset
+         -> domCfg m Logical dom Reset
 
          | occ == "Clash.Signal.Internal.Enable"
          , [dom] <- args
-         -> domCfg mkdtcus m dom Enable
+         -> domCfg m Logical dom Enable
 
          | occ == "Clash.Sized.Internal.BitVector.Bit" -> returnN Bit
 
@@ -335,14 +338,12 @@ liftE
 liftE = mapExceptT (MaybeT . pure . Just . coerce)
 
 domTag :: Monad m => TyConMap -> Type -> ExceptT String (MaybeT m) String
-domTag m (coreView1 m -> Just ty) = domTag m ty
 domTag _ (LitTy (SymTy tag)) = pure tag
 domTag _ ty = pure $ showPpr' minBound { useStableNames = True } ty
 
-domPeriod :: Monad m => TyConMap -> Type -> ExceptT String (MaybeT m) Natural
-domPeriod m (coreView1 m -> Just ty) = domPeriod m ty
-domPeriod _ (LitTy (NumTy period)) = pure $ fromInteger period
-domPeriod _ ty = throwE
+domPeriod :: Monad m => Type -> ExceptT String (MaybeT m) Natural
+domPeriod (LitTy (NumTy period)) = pure (fromInteger period)
+domPeriod ty = throwE
   $ "Internal error. Cannot translate domain period:\n"
  ++ showPpr ty
 
@@ -352,13 +353,11 @@ fromType
   -- ^ Name of type (for error reporting)
   -> [(String, a)]
   -- ^ [(Fully qualified constructor name, constructor value)
-  -> TyConMap
-  -- ^ Constructor map (used to look through newtypes)
   -> Type
   -- ^ Type representing some constructor
   -> ExceptT String (MaybeT m) a
-fromType tyNm constrs m ty =
-  case tyView (coreView m ty) of
+fromType tyNm constrs ty =
+  case tyView ty of
     TyConApp tcNm [] ->
       go constrs (nameOcc tcNm)
     _ ->
@@ -372,39 +371,52 @@ fromType tyNm constrs m ty =
   go [] _ =
     throwE $ "Can't translate " ++ tyNm ++ showPpr ty
 
-domCfg ::
+data DomainKind = Logical | Physical
+
+-- Bare clock ports need the same checks as a KnownClockDomain dictionary.
+domainConfig ::
+  (Type -> ExceptT String (MaybeT (State TTState)) Type) ->
   Maybe KnownDomainTyConUniques ->
   TyConMap ->
+  DomainKind ->
   Type ->
   (VClockDomainConfiguration -> HWType) ->
-   ExceptT String (MaybeT (State TTState)) FilteredHWType
-domCfg mkdTCUs m dom c
-  | Just KnownDomainTyConUniques{..} <- mkdTCUs
-  , Just periodTy   <- resolve domainPeriodTCU
-  , Just edgeTy     <- resolve domainActiveEdgeTCU
-  , Just rstKindTy  <- resolve domainResetKindTCU
-  , Just initTy     <- resolve domainInitBehaviorTCU
-  , Just polarityTy <- resolve domainResetPolarityTCU
-  = do vName          <- domTag m dom
-       period         <- domPeriod m periodTy
-       vActiveEdge    <- domEdge m edgeTy
-       vResetKind     <- domResetKind m rstKindTy
-       vInitBehavior  <- domInitBehavior m initTy
-       vResetPolarity <- domResetPolarity m polarityTy
-       let vPeriod = period
-           conf = VClockDomainConfiguration{..}
-       modify $ second $ insert dom conf
-       return $ FilteredHWType (c conf) []
-  | otherwise = ExceptT $ MaybeT $ pure Nothing
- where
-  resolve u =
-    normalizeType m . (`mkTyConApp` [dom]) . tyConName
-      <$> UniqMap.lookup u m
+  ExceptT String (MaybeT (State TTState)) FilteredHWType
+domainConfig normalize ids m kind dom c = do
+  let missing = throwE $ "Cannot resolve clock domain for " ++ showPpr dom
+      resolveAt marker u = do
+        tc <- maybe missing pure (UniqMap.lookup u m)
+        normalize (mkTyConApp (tyConName tc) [marker])
+      checkMarker marker = unless (isEmptyDomain m marker) $
+        throwE $ "Cannot resolve clock domain " ++ showPpr marker
+              ++ ": expected a data type with no constructors"
+  KnownDomainTyConUniques{..} <- maybe missing pure ids
+  marker <- normalize dom
+  checkMarker marker
+  cdom <- case kind of
+    Physical -> pure marker
+    Logical -> do
+      physical <- resolveAt marker clockDomainOfTCU
+      checkMarker physical
+      pure physical
+  let resolve = resolveAt cdom
+  self <- resolve clockDomainOfTCU
+  unless (self == cdom) $
+    throwE $ "A physical clock domain must map to itself: " ++ showPpr cdom
+  period         <- domPeriod =<< resolve clockPeriodTCU
+  vActiveEdge    <- domEdge =<< resolve clockActiveEdgeTCU
+  vResetKind     <- domResetKind =<< resolve clockResetKindTCU
+  vInitBehavior  <- domInitBehavior =<< resolve clockInitBehaviorTCU
+  vResetPolarity <- domResetPolarity =<< resolve clockResetPolarityTCU
+  vName <- domTag m cdom
+  let vPeriod = period
+      conf = VClockDomainConfiguration{..}
+  modify $ second $ insert cdom conf
+  return $ FilteredHWType (c conf) []
 
 domEdge
   :: Monad m
-  => TyConMap
-  -> Type
+  => Type
   -> ExceptT String (MaybeT m) ActiveEdge
 domEdge =
   fromType
@@ -414,8 +426,7 @@ domEdge =
 
 domResetKind
   :: Monad m
-  => TyConMap
-  -> Type
+  => Type
   -> ExceptT String (MaybeT m) ResetKind
 domResetKind =
   fromType
@@ -425,8 +436,7 @@ domResetKind =
 
 domInitBehavior
   :: Monad m
-  => TyConMap
-  -> Type
+  => Type
   -> ExceptT String (MaybeT m) InitBehavior
 domInitBehavior =
   fromType
@@ -436,8 +446,7 @@ domInitBehavior =
 
 domResetPolarity
   :: Monad m
-  => TyConMap
-  -> Type
+  => Type
   -> ExceptT String (MaybeT m) ResetPolarity
 domResetPolarity =
   fromType
