@@ -90,9 +90,20 @@ module Clash.Signal
   , BiSignalDefault(..)
     -- * Domain
   , Domain
+  , ClockDomain
   , sameDomain
-  , KnownDomain(..)
+  , KnownDomain
+  , ClockDomainOf
+  , clockDomainOfSelf
+  , KnownClockDomain(..)
   , KnownClockConfiguration
+  , KnownClockConf
+    -- ** Domain projections
+  , DomainPeriod
+  , DomainActiveEdge
+  , DomainResetKind
+  , DomainInitBehavior
+  , DomainResetPolarity
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)

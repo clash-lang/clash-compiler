@@ -157,8 +157,20 @@ module Clash.Explicit.Signal
   , BiSignalDefault(..)
     -- * Domain
   , Domain
-  , KnownDomain(..)
+  , ClockDomain
+  , sameDomain
+  , KnownDomain
+  , ClockDomainOf
+  , clockDomainOfSelf
+  , KnownClockDomain(..)
   , KnownClockConfiguration
+  , KnownClockConf
+    -- ** Domain projections
+  , DomainPeriod
+  , DomainActiveEdge
+  , DomainResetKind
+  , DomainInitBehavior
+  , DomainResetPolarity
   , ActiveEdge(..)
   , SActiveEdge(..)
   , InitBehavior(..)
@@ -321,22 +333,26 @@ import           Clash.XException
 >>> import qualified Data.List as L
 >>> :{
 data Dom2 :: Domain
-instance KnownDomain Dom2 where
-  type DomainPeriod Dom2        = 2
-  type DomainActiveEdge Dom2    = 'Rising
-  type DomainResetKind Dom2     = 'Asynchronous
-  type DomainInitBehavior Dom2  = 'Defined
-  type DomainResetPolarity Dom2 = 'ActiveHigh
+type instance ClockDomainOf Dom2 = Dom2
+instance KnownClockDomain Dom2 where
+  type ClockPeriod Dom2        = 2
+  type ClockActiveEdge Dom2    = 'Rising
+  type ClockResetKind Dom2     = 'Asynchronous
+  type ClockInitBehavior Dom2  = 'Defined
+  type ClockResetPolarity Dom2 = 'ActiveHigh
+instance KnownDomain Dom2
 :}
 
 >>> :{
 data Dom7 :: Domain
-instance KnownDomain Dom7 where
-  type DomainPeriod Dom7        = 7
-  type DomainActiveEdge Dom7    = 'Rising
-  type DomainResetKind Dom7     = 'Asynchronous
-  type DomainInitBehavior Dom7  = 'Defined
-  type DomainResetPolarity Dom7 = 'ActiveHigh
+type instance ClockDomainOf Dom7 = Dom7
+instance KnownClockDomain Dom7 where
+  type ClockPeriod Dom7        = 7
+  type ClockActiveEdge Dom7    = 'Rising
+  type ClockResetKind Dom7     = 'Asynchronous
+  type ClockInitBehavior Dom7  = 'Defined
+  type ClockResetPolarity Dom7 = 'ActiveHigh
+instance KnownDomain Dom7
 :}
 
 >>> let clk2 = clockGen @Dom2
