@@ -8,6 +8,11 @@ in
   # is basically abandonware it catches fire with brick 1.0+.
   brick = doJailbreak(prev.callHackage "brick" "0.70.1" { });
 
+  # The default versions in nixpkgs require GHC 9.12 or newer.
+  th-desugar = prev.callHackage "th-desugar" "1.17" { };
+  singletons-th = prev.callHackage "singletons-th" "3.4" { };
+  singletons-base = prev.callHackage "singletons-base" "3.4" { };
+
   # brick 0.70.1 requires vty < 6.0.
   vty = doJailbreak (prev.callHackage "vty" "5.39" { });
 
