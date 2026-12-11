@@ -143,7 +143,7 @@ import qualified GHC.Types
 #if MIN_VERSION_ghc(9,12,0)
 import qualified GHC.Magic
 #endif
-import qualified GHC.Num
+import qualified GHC.Num.Natural
 import qualified GHC.Num.Integer
 
 #if MIN_VERSION_ghc_prim(0,12,0)
@@ -1541,11 +1541,11 @@ ghcPrimStep tcm isSubj pInfo tys args mach = case primName pInfo of
     , Just i <- integerLiteral v
     -> reduce . Literal . DoubleLiteral . castDoubleToWord64 $ D# (integerToDouble# i)
 
-  $(namePat 'GHC.Num.naturalLogBase#)
+  $(namePat 'GHC.Num.Natural.naturalLogBase#)
     | Just (a,b) <- naturalLiterals args
     -> reduce $ catchArithException
          (Literal (WordLiteral (toInteger
-           (W# (GHC.Num.naturalLogBase# (fromInteger a) (fromInteger b))))))
+           (W# (GHC.Num.Natural.naturalLogBase# (fromInteger a) (fromInteger b))))))
 
 
   $(namePat 'GHC.Num.Integer.integerToInt#)
@@ -1720,10 +1720,10 @@ ghcPrimStep tcm isSubj pInfo tys args mach = case primName pInfo of
     | [Lit (IntegerLiteral i), Lit (WordLiteral j)] <- args
     -> reduce (boolToIntLiteral (testBit i (fromInteger j)))
 
-  $(namePat 'GHC.Num.NS)
+  $(namePat 'GHC.Num.Natural.NS)
     | [Lit (WordLiteral w)] <- args
     -> reduce (Literal (NaturalLiteral w))
-  $(namePat 'GHC.Num.NB)
+  $(namePat 'GHC.Num.Natural.NB)
     | [Lit (ByteArrayLiteral (BA.ByteArray ba))] <- args
     -> reduce (Literal (NaturalLiteral (IP ba)))
     | [Lit l] <- args
@@ -1776,13 +1776,13 @@ ghcPrimStep tcm isSubj pInfo tys args mach = case primName pInfo of
     | [w] <- word64Literals' args
     -> reduce (Literal (IntegerLiteral w))
 
-  $(namePat 'GHC.Num.naturalAdd)
+  $(namePat 'GHC.Num.Natural.naturalAdd)
     | Just (i,j) <- naturalLiterals args
     ->
      let nTy = snd (splitFunForallTy ty) in
      reduce (checkNaturalRange2 nTy i j (+))
 
-  $(namePat 'GHC.Num.naturalMul)
+  $(namePat 'GHC.Num.Natural.naturalMul)
     | Just (i,j) <- naturalLiterals args
     ->
      let nTy = snd (splitFunForallTy ty) in
@@ -1795,7 +1795,7 @@ ghcPrimStep tcm isSubj pInfo tys args mach = case primName pInfo of
      reduce (checkNaturalRange nTy [i, j] (\[i', j'] ->
       naturalToNaturalLiteral (naturalSubUnsafe i' j')))
 
-  $(namePat 'GHC.Num.naturalSubThrow)
+  $(namePat 'GHC.Num.Natural.naturalSubThrow)
     | Just (i,j) <- naturalLiterals args
     ->
      let nTy = snd (splitFunForallTy ty) in
@@ -1804,29 +1804,29 @@ ghcPrimStep tcm isSubj pInfo tys args mach = case primName pInfo of
                   Nothing -> checkNaturalRange1 nTy (-1) id
                   Just n -> naturalToNaturalLiteral n))
 
-  $(namePat 'GHC.Num.naturalFromWord#)
+  $(namePat 'GHC.Num.Natural.naturalFromWord#)
     | [Lit (WordLiteral w)] <- args
     ->
      let nTy = snd (splitFunForallTy ty) in
      reduce (checkNaturalRange1 nTy w id)
 
-  $(namePat 'GHC.Num.naturalToWord#)
+  $(namePat 'GHC.Num.Natural.naturalToWord#)
     | [i] <- naturalLiterals' args
     -> reduce (integerToWordLiteral i)
 
-  $(namePat 'GHC.Num.naturalQuot)
+  $(namePat 'GHC.Num.Natural.naturalQuot)
     | Just (i,j) <- naturalLiterals args
     ->
      let nTy = snd (splitFunForallTy ty) in
      reduce (checkNaturalRange2 nTy i j quot)
 
-  $(namePat 'GHC.Num.naturalRem)
+  $(namePat 'GHC.Num.Natural.naturalRem)
     | Just (i,j) <- naturalLiterals args
     ->
      let nTy = snd (splitFunForallTy ty) in
      reduce (checkNaturalRange2 nTy i j rem)
 
-  $(namePat 'GHC.Num.naturalQuotRem#) -- :: Natural -> Natural -> (#Natural, Natural#)
+  $(namePat 'GHC.Num.Natural.naturalQuotRem#) -- :: Natural -> Natural -> (#Natural, Natural#)
     | [i, j] <- naturalLiterals' args
     -> let (_,tyView -> TyConApp tupTcNm tyArgs) = splitFunForallTy ty
            (Just tupTc) = UniqMap.lookup tupTcNm tcm
@@ -1837,53 +1837,53 @@ ghcPrimStep tcm isSubj pInfo tys args mach = case primName pInfo of
                 [ Left $ catchDivByZero (naturalToNaturalLiteral q)
                 , Left $ catchDivByZero (naturalToNaturalLiteral r)])
 
-  $(namePat 'GHC.Num.naturalGcd)
+  $(namePat 'GHC.Num.Natural.naturalGcd)
     | Just (i,j) <- naturalLiterals args
     ->
      let nTy = snd (splitFunForallTy ty) in
      reduce (checkNaturalRange2 nTy i j gcd)
 
-  $(namePat 'GHC.Num.naturalLcm)
+  $(namePat 'GHC.Num.Natural.naturalLcm)
     | Just (i,j) <- naturalLiterals args
     ->
      let nTy = snd (splitFunForallTy ty) in
      reduce (checkNaturalRange2 nTy i j lcm)
 
-  $(namePat 'GHC.Num.naturalGt#)
+  $(namePat 'GHC.Num.Natural.naturalGt#)
     | Just (i,j) <- naturalLiterals args
     -> reduce (boolToIntLiteral (i > j))
 
-  $(namePat 'GHC.Num.naturalGe#)
+  $(namePat 'GHC.Num.Natural.naturalGe#)
     | Just (i,j) <- naturalLiterals args
     -> reduce (boolToIntLiteral (i >= j))
 
-  $(namePat 'GHC.Num.naturalEq#)
+  $(namePat 'GHC.Num.Natural.naturalEq#)
     | Just (i,j) <- naturalLiterals args
     -> reduce (boolToIntLiteral (i == j))
 
-  $(namePat 'GHC.Num.naturalNe#)
+  $(namePat 'GHC.Num.Natural.naturalNe#)
     | Just (i,j) <- naturalLiterals args
     -> reduce (boolToIntLiteral (i /= j))
 
-  $(namePat 'GHC.Num.naturalLt#)
+  $(namePat 'GHC.Num.Natural.naturalLt#)
     | Just (i,j) <- naturalLiterals args
     -> reduce (boolToIntLiteral (i < j))
 
-  $(namePat 'GHC.Num.naturalLe#)
+  $(namePat 'GHC.Num.Natural.naturalLe#)
     | Just (i,j) <- naturalLiterals args
     -> reduce (boolToIntLiteral (i <= j))
 
-  $(namePat 'GHC.Num.naturalShiftL#)
+  $(namePat 'GHC.Num.Natural.naturalShiftL#)
     | [iV, Lit (WordLiteral j)] <- args
     , [i] <- naturalLiterals' [iV]
     -> reduce (naturalToNaturalLiteral (fromInteger (i `shiftL` fromInteger j)))
 
-  $(namePat 'GHC.Num.naturalShiftR#)
+  $(namePat 'GHC.Num.Natural.naturalShiftR#)
     | [iV, Lit (WordLiteral j)] <- args
     , [i] <- naturalLiterals' [iV]
     -> reduce (naturalToNaturalLiteral (fromInteger (i `shiftR` fromInteger j)))
 
-  $(namePat 'GHC.Num.naturalCompare)
+  $(namePat 'GHC.Num.Natural.naturalCompare)
     | [i, j] <- naturalLiterals' args
     -> let -- Get the required result type (viewed as an applied type constructor name)
            (_,tyView -> TyConApp tupTcNm []) = splitFunForallTy ty
@@ -1899,7 +1899,7 @@ ghcPrimStep tcm isSubj pInfo tys args mach = case primName pInfo of
             EQ -> Data eqDc
             GT -> Data gtDc
 
-  $(namePat 'GHC.Num.naturalSignum)
+  $(namePat 'GHC.Num.Natural.naturalSignum)
     | [i] <- naturalLiterals' args
     -> reduce (Literal (NaturalLiteral (signum i)))
 
