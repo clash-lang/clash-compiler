@@ -106,6 +106,7 @@ import GHC.Types.Basic hiding ( isTopLevel )
 import GHC.Data.Graph.Directed
 import GHC.Utils.Encoding
 import GHC.Data.FastString
+import GHC.Data.OsPath ( unsafeDecodeUtf )
 import qualified GHC.Linker.Loader as Loader
 import GHC.Data.Maybe ( expectJust )
 import GHC.Types.Name.Set
@@ -2775,7 +2776,7 @@ makeHDL Proxy startAction optsRef srcs = do
 
               forM_ srcs $ \src -> do
                 -- Generate bindings:
-                let dbs = reverse [p | PackageDB (PkgDbPath p) <- packageDBFlags dflags]
+                let dbs = reverse [unsafeDecodeUtf p | PackageDB (PkgDbPath p) <- packageDBFlags dflags]
                 (clashEnv, clashDesign) <- generateBindings opts2 startAction primDirs_ idirs dbs hdl src (Just dflags)
 
                 let getMain = getMainTopEntity src clashDesign
