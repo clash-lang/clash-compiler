@@ -1,10 +1,6 @@
 #!/bin/bash
 set -eu -o pipefail
 
-. .ci/functions.sh
-
-trap exit_trap EXIT
-
 PASSWORD=$(echo $HACKAGE_PASSWORD | base64 --decode --ignore-garbage)
 
 SDIST=$(find . -type f -regex "\./$1-[0-9\.]+\.tar\.gz")
@@ -23,9 +19,7 @@ elif [[ "$HACKAGE_RELEASE" == "no" ]]; then
 
     if cabal list --simple-output "$1" | grep -q "^$1 $version$"; then
       echo "$1 v$version has been published, cannot upload to Hackage" >&2
-      trap - EXIT
-      # Signals allowed-to-fail to CI
-      exit 64
+      exit 1
     fi
 
     cabal upload --username=${HACKAGE_USERNAME} --password=${PASSWORD} ${SDIST}

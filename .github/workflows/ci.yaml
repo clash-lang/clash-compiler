@@ -992,12 +992,9 @@ jobs:
           HACKAGE_USERNAME: ${{ secrets.HACKAGE_USERNAME }}
           HACKAGE_PASSWORD: ${{ secrets.HACKAGE_PASSWORD }}
           HACKAGE_TOKEN: ${{ secrets.HACKAGE_TOKEN }}
-        # XXX: This GitHub job does not treat the exit code 64 specially like
-        # the GitLab job does/did. Instead of failing allowed-to-fail when
-        # trying to upload a candidate for a released Clash version, we now have
-        # the knob `inputs.hackage_publish` to turn to simply not attempt this
-        # on release branches unless explicitly requested in a workflow dispatch
-        # event.
+        # Uploading a candidate for an already released version fails. Set
+        # `inputs.hackage_publish` to "no" on release branches to skip this
+        # job, unless explicitly requested in a workflow dispatch event.
         run: |
           .ci/publish_sdist.sh clash-prelude
           .ci/publish_sdist.sh clash-prelude-hedgehog

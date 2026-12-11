@@ -1,6 +1,6 @@
 # Clash - A functional hardware description language
 
-[![Pipeline status](https://gitlab.com/clash-lang/clash-compiler/badges/master/pipeline.svg)](https://gitlab.com/clash-lang/clash-compiler/commits/master)
+[![CI status](https://github.com/clash-lang/clash-compiler/actions/workflows/on-push.yaml/badge.svg?branch=master)](https://github.com/clash-lang/clash-compiler/actions/workflows/on-push.yaml?query=branch%3Amaster)
 [![Hackage](https://img.shields.io/hackage/v/clash-prelude.svg)](https://hackage.haskell.org/package/clash-prelude)
 
 Clash is a functional hardware description language that borrows both
