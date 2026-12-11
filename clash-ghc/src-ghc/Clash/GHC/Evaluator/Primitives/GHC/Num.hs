@@ -35,27 +35,27 @@ import Clash.Core.TyCon (tyConDataCons)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Util (textNameLit)
 
-import qualified GHC.Num
+import qualified GHC.Num.Natural
 
 import Clash.GHC.Evaluator.Primitive.Util
 
 primitives :: [(Text, PrimStep)]
 primitives =
-  [ primStepEntry $(textNameLit 'GHC.Num.naturalLogBase#) $ \case
+  [ primStepEntry $(textNameLit 'GHC.Num.Natural.naturalLogBase#) $ \case
       PrimStepContext{..}
         | Just (a,b) <- naturalLiterals args
         -> reduce $ catchArithException
              (Literal (WordLiteral (toInteger
-               (W# (GHC.Num.naturalLogBase# (fromInteger a) (fromInteger b))))))
+               (W# (GHC.Num.Natural.naturalLogBase# (fromInteger a) (fromInteger b))))))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.NS) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.NS) $ \case
       PrimStepContext{..}
         | [Lit (WordLiteral w)] <- args
         -> reduce (Literal (NaturalLiteral w))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.NB) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.NB) $ \case
       PrimStepContext{..}
         | [Lit (ByteArrayLiteral (BA.ByteArray ba))] <- args
         -> reduce (Literal (NaturalLiteral (IP ba)))
@@ -63,7 +63,7 @@ primitives =
         -> error ("NB: " <> show l)
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalAdd) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalAdd) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         ->
@@ -71,7 +71,7 @@ primitives =
          reduce (checkNaturalRange2 nTy i j (+))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalMul) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalMul) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         ->
@@ -79,7 +79,7 @@ primitives =
          reduce (checkNaturalRange2 nTy i j (*))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalSubThrow) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalSubThrow) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         ->
@@ -90,7 +90,7 @@ primitives =
                       Just n -> naturalToNaturalLiteral n))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalFromWord#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalFromWord#) $ \case
       PrimStepContext{..}
         | [Lit (WordLiteral w)] <- args
         ->
@@ -98,13 +98,13 @@ primitives =
          reduce (checkNaturalRange1 nTy w id)
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalToWord#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalToWord#) $ \case
       PrimStepContext{..}
         | [i] <- naturalLiterals' args
         -> reduce (integerToWordLiteral i)
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalQuot) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalQuot) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         ->
@@ -112,7 +112,7 @@ primitives =
          reduce (checkNaturalRange2 nTy i j quot)
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalRem) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalRem) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         ->
@@ -120,7 +120,7 @@ primitives =
          reduce (checkNaturalRange2 nTy i j rem)
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalQuotRem#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalQuotRem#) $ \case
       PrimStepContext{..} -- :: Natural -> Natural -> (#Natural, Natural#)
         | [i, j] <- naturalLiterals' args
         -> let (_,tyView -> TyConApp tupTcNm tyArgs) = splitFunForallTy ty
@@ -133,7 +133,7 @@ primitives =
                     , Left $ catchDivByZero (naturalToNaturalLiteral r)])
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalGcd) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalGcd) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         ->
@@ -141,7 +141,7 @@ primitives =
          reduce (checkNaturalRange2 nTy i j gcd)
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalLcm) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalLcm) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         ->
@@ -149,57 +149,57 @@ primitives =
          reduce (checkNaturalRange2 nTy i j lcm)
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalGt#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalGt#) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         -> reduce (boolToIntLiteral (i > j))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalGe#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalGe#) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         -> reduce (boolToIntLiteral (i >= j))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalEq#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalEq#) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         -> reduce (boolToIntLiteral (i == j))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalNe#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalNe#) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         -> reduce (boolToIntLiteral (i /= j))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalLt#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalLt#) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         -> reduce (boolToIntLiteral (i < j))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalLe#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalLe#) $ \case
       PrimStepContext{..}
         | Just (i,j) <- naturalLiterals args
         -> reduce (boolToIntLiteral (i <= j))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalShiftL#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalShiftL#) $ \case
       PrimStepContext{..}
         | [iV, Lit (WordLiteral j)] <- args
         , [i] <- naturalLiterals' [iV]
         -> reduce (naturalToNaturalLiteral (fromInteger (i `shiftL` fromInteger j)))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalShiftR#) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalShiftR#) $ \case
       PrimStepContext{..}
         | [iV, Lit (WordLiteral j)] <- args
         , [i] <- naturalLiterals' [iV]
         -> reduce (naturalToNaturalLiteral (fromInteger (i `shiftR` fromInteger j)))
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalCompare) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalCompare) $ \case
       PrimStepContext{..}
         | [i, j] <- naturalLiterals' args
         -> let -- Get the required result type (viewed as an applied type constructor name)
@@ -217,7 +217,7 @@ primitives =
                 GT -> Data gtDc
       _ -> Nothing
 
-  , primStepEntry $(textNameLit 'GHC.Num.naturalSignum) $ \case
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalSignum) $ \case
       PrimStepContext{..}
         | [i] <- naturalLiterals' args
         -> reduce (Literal (NaturalLiteral (signum i)))
