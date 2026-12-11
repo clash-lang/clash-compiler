@@ -29,7 +29,7 @@ import           GHC.Word (Word(W#))
 
 import           Clash.Core.Evaluator.Types
 import           Clash.Core.Literal  (Literal (..))
-import Clash.Core.Term (Term (..), mkApps)
+import Clash.Core.Term (Term (..))
 import Clash.Core.Type (TypeView (..), splitFunForallTy, tyView)
 import Clash.Core.TyCon (tyConDataCons)
 import qualified Clash.Data.UniqMap as UniqMap
@@ -109,7 +109,7 @@ primitives =
         | Just (i,j) <- naturalLiterals args
         ->
          let nTy = snd (splitFunForallTy ty) in
-         reduce (checkNaturalRange2 nTy i j quot)
+         reduce (catchDivByZero (checkNaturalRange2 nTy i j quot))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Num.naturalRem) $ \case
@@ -117,20 +117,15 @@ primitives =
         | Just (i,j) <- naturalLiterals args
         ->
          let nTy = snd (splitFunForallTy ty) in
-         reduce (checkNaturalRange2 nTy i j rem)
+         reduce (catchDivByZero (checkNaturalRange2 nTy i j rem))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Num.naturalQuotRem#) $ \case
       PrimStepContext{..} -- :: Natural -> Natural -> (#Natural, Natural#)
         | [i, j] <- naturalLiterals' args
-        -> let (_,tyView -> TyConApp tupTcNm tyArgs) = splitFunForallTy ty
-               (Just tupTc) = UniqMap.lookup tupTcNm tcm
-               [tupDc] = tyConDataCons tupTc
-               (q,r) = quotRem (fromInteger i) (fromInteger j)
-        in reduce $
-             mkApps (Data tupDc) (map Right tyArgs ++
-                    [ Left $ catchDivByZero (naturalToNaturalLiteral q)
-                    , Left $ catchDivByZero (naturalToNaturalLiteral r)])
+        -> let (q,r) = quotRem (fromInteger i) (fromInteger j)
+           in  reduce . catchDivByZero $
+                 mkResultTuple [naturalToNaturalLiteral q, naturalToNaturalLiteral r]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Num.naturalGcd) $ \case

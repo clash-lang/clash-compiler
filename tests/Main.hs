@@ -991,6 +991,12 @@ runClashTest t3105Env = defaultMain
         , runTest "T1019" def{hdlSim=[]}
         , runTest "T1351" def
         , runTest "T2149" def
+        , runTest "T3573_integerToNatural" def
+        , runTest "T3572_integerToNaturalClamp" def
+          -- VHDL only matches 'X' against a '-' and Verilator has no X, so only
+          -- four-state Verilog simulators can check the undefined result.
+        , runTest "T3572_integerToNaturalThrow" def{ hdlTargets=[Verilog, SystemVerilog]
+                                                   , hdlSim=[IVerilog, ModelSim] }
         , outputTest "UndefinedConstantFolding" def{ghcFlags=["-itests/shouldwork/Numbers"]}
         , runTest "UnsignedZero" def
         ]

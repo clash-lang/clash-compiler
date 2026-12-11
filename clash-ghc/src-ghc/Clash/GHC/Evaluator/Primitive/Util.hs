@@ -127,9 +127,16 @@ data PrimStepContext = PrimStepContext
   , reduceWith :: Machine -> Term -> Maybe Machine
   , reduceWHNF :: Term -> Maybe Machine
   , reduceWHNF' :: Machine -> Term -> Maybe Machine
+  , undefinedResult :: Term
+  -- ^ An undefined value of the type of the primitive's result.
+  , mkResultTuple :: [Term] -> Term
+  -- ^ Build result tuple, if applicable
   , catchDivByZero :: Term -> Term
+  -- ^ Give an undefined result if forcing the term throws 'DivideByZero'.
   , catchErrorCall :: Term -> Term
+  -- ^ Like 'catchDivByZero', for any 'ErrorCall'.
   , catchArithException :: Term -> Term
+  -- ^ Like 'catchDivByZero', for any 'ArithException'.
   }
 
 mkPrimStepContext :: TyConMap -> Bool -> PrimInfo -> [Type] -> [Value] -> Machine
@@ -169,12 +176,11 @@ mkPrimStepContext tcm isSubj pInfo tys args mach = PrimStepContext{..}
     reduceWith :: Machine -> Term -> Maybe Machine
     reduceWith mach0 e = case isX e of
       Left msg ->
-        let resTy = getResultTy tcm ty tys
-            warning = unlines
+        let warning = unlines
               [ "Warning: caught XException: \"" ++ msg ++ "\" while trying to evaluate: "
               , showPpr (mkApps (Prim pInfo) (map (Left . valToTerm) args))
               ]
-        in trace warning (Just (setTerm (TyApp (Prim NP.undefined) resTy) mach0))
+        in trace warning (Just (setTerm undefinedResult mach0))
       Right e' -> Just (setTerm e' mach0)
 
     reduceWHNF e =
@@ -191,14 +197,21 @@ mkPrimStepContext tcm isSubj pInfo tys args mach = PrimStepContext{..}
     makeUndefinedIf wantToHandle tm =
       case unsafeDupablePerformIO $ tryJust selectException (evaluate $ force tm) of
         Right b -> b
-        Left e -> trace (msg e) (TyApp (Prim NP.undefined) resTy)
+        Left e -> trace (msg e) undefinedResult
       where
-        resTy = getResultTy tcm ty tys
         selectException e | wantToHandle e = Just e
                           | otherwise = Nothing
         msg e = unlines ["Warning: caught exception: \"" ++ show e ++ "\" while trying to evaluate: "
                         , showPpr (mkApps (Prim pInfo) (map (Left . valToTerm) args))
                         ]
+
+    undefinedResult = TyApp (Prim NP.undefined) (getResultTy tcm ty tys)
+
+    mkResultTuple fields =
+      let TyConApp tupTcNm tyArgs = tyView (getResultTy tcm ty tys)
+          Just tupTc = UniqMap.lookup tupTcNm tcm
+          [tupDc] = tyConDataCons tupTc
+      in  mkApps (Data tupDc) (map Right tyArgs ++ map Left fields)
 
     catchDivByZero = makeUndefinedIf (==DivideByZero)
 
@@ -703,6 +716,19 @@ boolToBoolLiteral tcm ty b =
 
 charToCharLiteral :: Char -> Term
 charToCharLiteral = Literal . CharLiteral
+
+-- | Whether the byte array holds this many bytes from this offset on. The
+-- byte array primitives do not check this.
+hasBytesAt :: BA.ByteArray -> Integer -> Integer -> Bool
+hasBytesAt bytes offset count =
+  0 <= offset && 0 <= count
+    && offset + count <= toInteger (BA.sizeofByteArray bytes)
+
+-- | Whether the byte array holds a word at this index, counted in words.
+hasWordAt :: BA.ByteArray -> Integer -> Bool
+hasWordAt bytes index = hasBytesAt bytes (index * wordSize) wordSize
+ where
+  wordSize = toInteger (finiteBitSize (0 :: Word) `div` 8)
 
 integerToIntLiteral :: Integer -> Term
 integerToIntLiteral = Literal . IntLiteral . toInteger . (fromInteger :: Integer -> Int) -- for overflow behavior

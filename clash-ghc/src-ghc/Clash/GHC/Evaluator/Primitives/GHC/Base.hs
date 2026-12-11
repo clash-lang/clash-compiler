@@ -8,6 +8,7 @@
 -}
 
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE TemplateHaskell #-}
 
@@ -15,14 +16,23 @@ module Clash.GHC.Evaluator.Primitives.GHC.Base
   ( primitives
   ) where
 
+import           Control.DeepSeq     (force)
+import           Control.Exception   (evaluate)
+import qualified Data.ByteString     as BS
+import qualified Data.ByteString.Char8 as Char8
+import           Data.Either         (lefts)
 import           Data.Text           (Text)
+import           GHC.Exts            (Addr#, Ptr (Ptr))
+import           System.IO.Unsafe    (unsafeDupablePerformIO)
 
+import           Clash.Core.DataCon  (DataCon (dcTag))
 import           Clash.Core.Evaluator.Types
 import           Clash.Core.Literal  (Literal (..))
-import Clash.Core.Term (Term (..))
+import Clash.Core.Term (PrimInfo (primName), Term (..))
 import Clash.Util (textNameLit)
 
 import qualified GHC.Base
+import qualified GHC.CString
 
 import Clash.GHC.Evaluator.Primitive.Util
 
@@ -30,18 +40,27 @@ primitives :: [(Text, PrimStep)]
 primitives =
   [ primStepEntry $(textNameLit 'GHC.Base.eqString) $ \case
       PrimStepContext{..}
-        | [PrimVal _ _ [Lit (StringLiteral s1)]
-          ,PrimVal _ _ [Lit (StringLiteral s2)]
-          ] <- args
+        | [string -> Just s1, string -> Just s2] <- args
         -> reduce (boolToBoolLiteral tcm ty (s1 == s2))
-        | otherwise -> error (show args)
+        where
+          string = \case
+            PrimVal unpack _ [Lit (StringLiteral bytes)]
+              | primName unpack == $(textNameLit 'GHC.CString.unpackCString#)
+              -> Just (unpackLiteral GHC.CString.unpackCString# bytes)
+              | primName unpack == $(textNameLit 'GHC.CString.unpackCStringUtf8#)
+              -> Just (unpackLiteral GHC.CString.unpackCStringUtf8# bytes)
+            DC constructor fields
+              | dcTag constructor == 1, null (lefts fields) -> Just ""
+            _ -> Nothing
+      _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Base.quotInt) $ \case
       PrimStepContext{..}
         | [ DC intDc [Left (Literal (IntLiteral i))]
           , DC _     [Left (Literal (IntLiteral j))]
           ] <- args
-        -> reduce (catchDivByZero (App (Data intDc) (Literal (IntLiteral (i `quot` j)))))
+        -> reduce $ catchArithException $ App (Data intDc)
+             (Literal (IntLiteral (toInteger (fromInteger i `quot` fromInteger j :: Int))))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Base.remInt) $ \case
@@ -57,7 +76,8 @@ primitives =
         | [ DC intDc [Left (Literal (IntLiteral i))]
           , DC _     [Left (Literal (IntLiteral j))]
           ] <- args
-        -> reduce (catchDivByZero (App (Data intDc) (Literal (IntLiteral (i `div` j)))))
+        -> reduce $ catchArithException $ App (Data intDc)
+             (Literal (IntLiteral (toInteger (fromInteger i `div` fromInteger j :: Int))))
       _ -> Nothing
 
 
@@ -69,3 +89,12 @@ primitives =
         -> reduce (catchDivByZero (App (Data intDc) (Literal (IntLiteral (i `mod` j)))))
       _ -> Nothing
   ]
+
+-- | The string that @unpackCString#@ or @unpackCStringUtf8#@ makes of a
+-- literal with these bytes.
+unpackLiteral :: (Addr# -> String) -> String -> String
+unpackLiteral unpack bytes = unsafeDupablePerformIO $
+  -- 'GHC.CString.unpackCStringUtf8#' reads up to three bytes past the end of
+  -- a literal that ends in the middle of a character, so add that many.
+  BS.useAsCString (Char8.pack bytes <> BS.replicate 3 0) $ \(Ptr addr) ->
+    evaluate (force (unpack addr))

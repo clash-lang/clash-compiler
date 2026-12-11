@@ -94,14 +94,9 @@ primitives =
   , primStepEntry $(textNameLit 'GHC.Num.Integer.integerQuotRem#) $ \case
       PrimStepContext{..} -- :: Integer -> Integer -> (#Integer, Integer#)
         | [i, j] <- integerLiterals' args
-        -> let (_,tyView -> TyConApp tupTcNm tyArgs) = splitFunForallTy ty
-               (Just tupTc) = UniqMap.lookup tupTcNm tcm
-               [tupDc] = tyConDataCons tupTc
-               (q,r) = quotRem i j
-        in reduce $
-             mkApps (Data tupDc) (map Right tyArgs ++
-                    [ Left $ catchDivByZero (integerToIntegerLiteral q)
-                    , Left $ catchDivByZero (integerToIntegerLiteral r)])
+        -> let (q,r) = quotRem i j
+           in  reduce . catchDivByZero $
+                 mkResultTuple [integerToIntegerLiteral q, integerToIntegerLiteral r]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Num.Integer.integerAdd) $ \case
@@ -155,16 +150,9 @@ primitives =
   , primStepEntry $(textNameLit 'GHC.Num.Integer.integerDivMod#) $ \case
       PrimStepContext{..}
         | Just (i,j) <- integerLiterals args
-        -> let (_,tyView -> TyConApp ubTupTcNm [liftedKi,_,intTy,_]) = splitFunForallTy ty
-               (Just ubTupTc) = UniqMap.lookup ubTupTcNm tcm
-               [ubTupDc] = tyConDataCons ubTupTc
-               (d,m) = divMod i j
-           in  reduce $
-               mkApps (Data ubTupDc) [ Right liftedKi, Right liftedKi
-                                     , Right intTy,    Right intTy
-                                     , Left $ catchDivByZero (Literal (IntegerLiteral d))
-                                     , Left $ catchDivByZero (Literal (IntegerLiteral m))
-                                     ]
+        -> let (d,m) = divMod i j
+           in  reduce . catchDivByZero $
+                 mkResultTuple [integerToIntegerLiteral d, integerToIntegerLiteral m]
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Num.Integer.integerGt) $ \case
@@ -320,9 +308,7 @@ primitives =
   , primStepEntry $(textNameLit 'GHC.Num.Integer.integerToNatural) $ \case
       PrimStepContext{..}
         | [i] <- integerLiterals' args
-        ->
-         let nTy = snd (splitFunForallTy ty) in
-         reduce (checkNaturalRange1 nTy i id)
+        -> reduce (naturalToNaturalLiteral (GHC.Num.Integer.integerToNatural i))
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'GHC.Num.Integer.integerToNaturalClamp) $ \case
