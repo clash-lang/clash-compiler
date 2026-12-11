@@ -95,7 +95,7 @@ def combine(x, y):
 
 # GHC versions for which we always run CI
 base_nix_ghcs = [
-    "9141",
+    "9142",
     "9124",
     "9103",
     "967",
@@ -114,7 +114,7 @@ nix_also = [
     {
         # "UpperBounds" variants are built against the newest versions of
         # some of our dependencies, see 'nix/overlay-upper-bounds.nix'.
-        "ghc": "9141",
+        "ghc": "9142",
         "variant": "UpperBounds",
     },
 ]
@@ -155,7 +155,7 @@ recipes0 = {
     "base": {
         "cabal": {
             "matrix": {
-                "ghc": ["9.14.1", "9.12.4", "9.10.3", "9.6.7"],
+                "ghc": ["9.14.2", "9.12.4", "9.10.3", "9.6.7"],
             },
         },
         "packages_common": {

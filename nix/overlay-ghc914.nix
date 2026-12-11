@@ -78,4 +78,11 @@ in
 
   # clash-lib test tooling still excludes newer template-haskell.
   string-interpolate = doJailbreak prev.string-interpolate;
+
+  # Need newer version to support 9.14.2
+  ghc-exactprint = prev.callHackageDirect {
+    pkg = "ghc-exactprint";
+    ver = "1.14.4.0";
+    sha256 = "sha256-b1/MoUY2SJuPLeyxBQ3OKOOnBI8ZsRHOAv/A+bNWaOM=";
+  } { };
 }
