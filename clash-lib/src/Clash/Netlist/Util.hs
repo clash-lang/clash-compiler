@@ -382,6 +382,10 @@ coreTypeToHWType builtInTranslation reprs m ty = do
   case htyM of
     Just hty -> return hty
     _ -> do
+      -- A type that is recursive through other types, such as @data A = A B@
+      -- with @data B = B A@, reaches itself again while it is translated.
+      -- It then finds this entry instead of being translated forever.
+      modify (Map.insert ty (Left ($(curLoc) ++ "Can't translate recursive type: " ++ showPpr ty)))
       hty0M <- builtInTranslation reprs m ty
       hty1  <- go hty0M ty
       modify (Map.insert ty hty1)
