@@ -48,6 +48,7 @@ module Clash.Core.Type
   , isTypeFamilyApplication
   , isFunTy
   , isClassTy
+  , isClockEvidence
   , applyFunTy
   , findFunSubst
   , reduceTypeFamily
@@ -69,7 +70,7 @@ import           Data.List              (foldl')
 #endif
 import           Data.List.Extra        (splitAtList)
 import           Data.Maybe             (isJust, mapMaybe)
-import           Data.Text              (Text)
+import           Data.Text              (Text, pack)
 import           GHC.Base               (isTrue#,(==#))
 import           GHC.Generics           (Generic(..))
 import           GHC.Integer            (smallInteger)
@@ -84,11 +85,13 @@ import           GHC.Builtin.Names
   (typeCharCmpTyFamNameKey, typeConsSymbolTyFamNameKey, typeUnconsSymbolTyFamNameKey,
    typeCharToNatTyFamNameKey, typeNatToCharTyFamNameKey)
 import           GHC.Builtin.Names
-  (integerTyConKey, typeNatAddTyFamNameKey, typeNatExpTyFamNameKey,
+  (fUNTyConKey, integerTyConKey, typeNatAddTyFamNameKey, typeNatExpTyFamNameKey,
    typeNatMulTyFamNameKey, typeNatSubTyFamNameKey,
    typeNatCmpTyFamNameKey, ordLTDataConKey, ordEQDataConKey, ordGTDataConKey,
+   ordLTDataConName, ordEQDataConName, ordGTDataConName,
    typeSymbolAppendFamNameKey, typeSymbolCmpTyFamNameKey,
    typeNatDivTyFamNameKey, typeNatModTyFamNameKey)
+import           GHC.Types.Name         (nameStableString)
 import           GHC.Types.SrcLoc       (wiredInSrcSpan)
 
 -- Local imports
@@ -99,6 +102,7 @@ import {-# SOURCE #-} Clash.Core.Subst
 import           Clash.Core.TyCon
 import           Clash.Core.Var
 import qualified Clash.Data.UniqMap as UniqMap
+import qualified Clash.Signal.Internal as Signal
 import           Clash.Unique (fromGhcUnique)
 import           Clash.Util
 
@@ -174,6 +178,10 @@ type KiName     = Name Kind
 -- unsaturated. This can happen in instance heads, or in the eta-reduced
 -- representation of newtypes. So what are those additional 2 arguments compared to
 -- the "normal" function type? They're the kinds of argument and result type.
+--
+-- GHC function types retain the full FUN mult argRep resRep arg res
+-- application for nominal family matching. Expose the same FunTy view for
+-- term rewrites without allocating an argument list on this common path.
 tyView :: Type -> TypeView
 -- XXX: this is a manually unrolled version of:
 --
@@ -206,6 +214,8 @@ tyView tOrig = case tOrig of
         AppTy l3 argK -> case l3 of
           ConstTy (TyCon tc) -> TyConApp tc [argK,resK,arg,res]
           ConstTy Arrow -> FunTy arg res -- See Note [Arrow arguments]
+          AppTy (ConstTy (TyCon tc)) _
+            | nameUniq tc == fromGhcUnique fUNTyConKey -> FunTy arg res
           _ -> case go [argK,resK,arg,res] l3 of
             (ConstTy (TyCon tc),args)
               -> TyConApp tc args
@@ -571,10 +581,13 @@ reduceTypeFamily tcm (tyView -> TyConApp tc tys)
           case compare i1 i2 of
             LT -> Name User (showt 'LT)
                     (fromGhcUnique ordLTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordLTDataConName)
             EQ -> Name User (showt 'EQ)
                     (fromGhcUnique ordEQDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordEQDataConName)
             GT -> Name User (showt 'GT)
                     (fromGhcUnique ordGTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordGTDataConName)
       _ -> Nothing
 
   | nameUniq tc == fromGhcUnique typeSymbolCmpTyFamNameKey -- "GHC.TypeNats.CmpSymbol"
@@ -584,10 +597,13 @@ reduceTypeFamily tcm (tyView -> TyConApp tc tys)
           case compare s1 s2 of
             LT -> Name User (showt 'LT)
                     (fromGhcUnique ordLTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordLTDataConName)
             EQ -> Name User (showt 'EQ)
                     (fromGhcUnique ordEQDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordEQDataConName)
             GT -> Name User (showt 'GT)
                     (fromGhcUnique ordGTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordGTDataConName)
       _ -> Nothing
 
   | nameUniq tc == fromGhcUnique typeCharCmpTyFamNameKey -- "GHC.TypeNats.CmpSymbol"
@@ -597,10 +613,13 @@ reduceTypeFamily tcm (tyView -> TyConApp tc tys)
           case compare s1 s2 of
             LT -> Name User (showt 'LT)
                     (fromGhcUnique ordLTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordLTDataConName)
             EQ -> Name User (showt 'EQ)
                     (fromGhcUnique ordEQDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordEQDataConName)
             GT -> Name User (showt 'GT)
                     (fromGhcUnique ordGTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordGTDataConName)
       _ -> Nothing
 
   | nameUniq tc == fromGhcUnique typeConsSymbolTyFamNameKey -- ConsSymbol
@@ -756,11 +775,12 @@ normalizeType tcMap = go
   go ty = case tyView ty of
     TyConApp tcNm args
       -- These Clash types are implemented with newtypes.
-      -- We need to keep these newtypes because they define the width of the numbers.
+      -- Keep their HDL widths. ClockN is a wire although it wraps Proxy.
       | nameOcc tcNm == "Clash.Sized.Internal.BitVector.Bit" ||
         nameOcc tcNm == "Clash.Sized.Internal.BitVector.BitVector" ||
         nameOcc tcNm == "Clash.Sized.Internal.Index.Index"         ||
         nameOcc tcNm == "Clash.Sized.Internal.Signed.Signed"       ||
+        nameOcc tcNm == "Clash.Signal.Internal.ClockN" ||
         nameOcc tcNm == "Clash.Sized.Internal.Unsigned.Unsigned"
       -> mkTyConApp tcNm (map go args)
       | otherwise
@@ -800,3 +820,13 @@ isClassTy tcm (tyView -> TyConApp tcNm _) =
     Just (AlgTyCon {isClassTc}) -> isClassTc
     _ -> False
 isClassTy _ _ = False
+
+-- | A superclass selector may return clock evidence directly or as part of a
+-- hidden clock/reset/enable tuple. Other products can contain runtime fields.
+isClockEvidence :: TyConMap -> Type -> Bool
+isClockEvidence tcm ty = case tyView ty of
+  TyConApp tc args
+    | nameOcc tc == showt ''Signal.KnownDomain -> True
+    | nameOcc tc == showt ''Signal.KnownClockDomain -> True
+    | isClassTy tcm ty -> any (isClockEvidence tcm) args
+  _ -> False
