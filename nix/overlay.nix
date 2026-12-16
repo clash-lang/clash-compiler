@@ -73,6 +73,14 @@ let
           (drv: { preCheck = pluginPreCheck; });
     };
 
+  # Fixes for third-party packages that apply to every version of GHC.
+  haskellCommonFixes =
+    hfinal: hprev: {
+      # Its test suite depends on pcre-light, which nixpkgs marks broken since
+      # it dropped the pcre C library. fakedata needs the library.
+      string-random = prev.haskell.lib.dontCheck hprev.string-random;
+    };
+
   # An overlay with the packages in this repository.
   haskellInternalPackages =
     hfinal: hprev: {
@@ -320,6 +328,7 @@ let
 
   haskellOverlays =
     prev.lib.composeManyExtensions [
+      haskellCommonFixes
       haskellExternalPackages
       haskellInternalPackages
       ghcOverlay

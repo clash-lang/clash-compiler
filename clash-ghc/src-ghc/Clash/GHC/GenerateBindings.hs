@@ -40,6 +40,9 @@ import           GHC.Conc                (numCapabilities, par, pseq)
 
 import qualified GHC                     as GHC (Ghc)
 import qualified GHC.Types.SourceText    as GHC
+#if MIN_VERSION_ghc(9,14,2)
+import qualified GHC.Data.OsPath         as GHC (unsafeDecodeUtf)
+#endif
 import qualified GHC.Utils.Panic         as GHC
 import qualified GHC.Types.Basic         as GHC
 import qualified GHC.Core                as GHC
@@ -116,7 +119,11 @@ hintPackageArgs dflags = concat
   dbArgs = \case
     GHC.PackageDB GHC.GlobalPkgDb -> ["-global-package-db"]
     GHC.PackageDB GHC.UserPkgDb -> ["-user-package-db"]
+#if MIN_VERSION_ghc(9,14,2)
+    GHC.PackageDB (GHC.PkgDbPath p) -> ["-package-db", GHC.unsafeDecodeUtf p]
+#else
     GHC.PackageDB (GHC.PkgDbPath p) -> ["-package-db", p]
+#endif
     GHC.NoUserPackageDB -> ["-no-user-package-db"]
     GHC.NoGlobalPackageDB -> ["-no-global-package-db"]
     GHC.ClearPackageDBs -> ["-clear-package-db"]

@@ -17,6 +17,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 
+-- The derived 'NFData' instance of 'ClashEnv' uses the instance for functions
+-- (held by primitives), which deepseq 1.5.2 deprecates.
+{-# OPTIONS_GHC -Wno-deprecations #-}
+
 module Clash.Driver.Types where
 
 -- For Int/Word size
