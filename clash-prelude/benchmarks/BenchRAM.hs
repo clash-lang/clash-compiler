@@ -1,4 +1,9 @@
 {-# LANGUAGE MagicHash, TypeApplications, DataKinds #-}
+
+-- The benchmark environments hold RAM functions, which need the 'NFData'
+-- instance for functions that deepseq 1.5.2 deprecates.
+{-# OPTIONS_GHC -Wno-deprecations #-}
+
 module BenchRAM (ramBench) where
 
 import Criterion (Benchmark, env, bench, nf, bgroup, envWithCleanup)
