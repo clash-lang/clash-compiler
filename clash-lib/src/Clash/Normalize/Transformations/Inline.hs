@@ -852,12 +852,16 @@ inlineWorkFreeWorker _ e@(collectArgsTicks -> (Var f,args@(_:_),ticks))
                   else do
                     -- Don't inline recursive expressions
                     isRecBndr <- isRecursiveBndr f
+                    -- Like 'normalize'', don't normalize string-valued
+                    -- expressions: they can contain code that normalization
+                    -- can't deal with, such as 'show' of a 'TypeRep'.
+                    stringValued <- isUntranslatableType False eTy
                     if | isRecBndr -> return e
                        -- Type arguments can still mention type variables bound
                        -- in the context, which rules out caching. Note that
                        -- closedness for the term is already checked in
                       -- 'expressionHasWork'.
-                       | all isClosed (rights args) -> do
+                       | all isClosed (rights args), not stringValued -> do
                          tm <- normalizeWorkFreeApp f b args
                          changed (mkTicks tm (mkInlineTick f : ticks))
                        | otherwise -> do
@@ -902,9 +906,12 @@ inlineWorkFreeWorker _ e@(collectTicks -> (Var f, ticks))
                      else do
                       let topB = bindingTerm top
                       sizeLimit <- Lens.view inlineWFCacheLimit
+                      -- Like 'normalize'', don't normalize string-valued
+                      -- binders
+                      stringValued <- isUntranslatableType False fTy
                       -- caching only worth it from a certain size onwards, otherwise
                       -- the caching mechanism itself brings more of an overhead.
-                      if termSizeSmallerThan sizeLimit topB then
+                      if stringValued || termSizeSmallerThan sizeLimit topB then
                         changed (mkTicks topB ticks)
                       else do
                         b <- normalizeTopLvlBndr False f top
