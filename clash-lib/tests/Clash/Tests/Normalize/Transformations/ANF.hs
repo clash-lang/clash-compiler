@@ -19,7 +19,7 @@ import Test.Tasty.HUnit
 import Clash.Core.DataCon (DataCon)
 import Clash.Core.Name (NameSort (User), noSrcSpan)
 import Clash.Core.Term
-  ( Bind (..), IsMultiPrim (SingleResult), PrimInfo (..)
+  ( Bind (..), IsMultiPrim (SingleResult), Pat (DataPat), PrimInfo (..)
   , PrimUnfolding (NoUnfolding), Term (..), WorkInfo (WorkVariable), mkApps )
 import Clash.Core.Type (Type (..), mkFunTy)
 import Clash.Core.Var (Id, Var (varUniq))
@@ -34,8 +34,8 @@ import Clash.Util.Supply (Supply, newSupply)
 
 import Test.Clash.Rewrite
   ( assertAlphaEq, assertErrorContainsIO, assertNoFreeLocals, assertNoShadowing
-  , globalId, inScopeOf, intFunTy, intId, intLit, intTy, letBinders, mkDataCon
-  , parseTyConTy, runSingleTransformation, showPprU, tyVar )
+  , globalId, inScopeOf, intFunTy, intId, intLit, intTy, letBinders, localId
+  , mkDataCon, parseTyConTy, runSingleTransformation, showPprU, tyVar )
 
 nonRepANFR :: NormRewrite
 nonRepANFR = $(asRewriteQ nonRepANF)
@@ -164,6 +164,29 @@ nestedLam = Lam z (App (Var hId) (Var z))
 nestedTyLam :: Term
 nestedTyLam = TyLam (tyVar User "a" 72) (intLit 1)
 
+-- | @case s of MkE (y :: a) (n :: Int) -> body@, where @MkE :: forall a. a ->
+-- Int -> E@ binds the existential type variable @a@.
+existentialCase :: (Type -> Id -> Term) -> Term
+existentialCase body =
+  Case (Var s) intTy [(DataPat mkE [a] [y, n], body (VarTy a) n)]
+ where
+  a = tyVar User "a" 80
+  mkE = mkDataCon "MkE" 1002 [] [a] [VarTy a, intTy] (parseTyConTy "E")
+  s = localId User "s" 81 (parseTyConTy "E")
+  y = localId User "y" 82 (VarTy a)
+  n = intId User "n" 83
+
+-- | Global function @p :: forall b. Int@
+pId :: Id
+pId = globalId User "p" 84 (ForAllTy (tyVar User "b" 85) intTy)
+
+-- | Run 'makeANF' on 'existentialCase'
+runExistentialANF :: (Type -> Id -> Term) -> IO Term
+runExistentialANF body =
+  runSingleTransformation def def (inScopeOf [s]) makeANF (existentialCase body)
+ where
+  s = localId User "s" 81 (parseTyConTy "E")
+
 tests :: TestTree
 tests =
   testGroup
@@ -182,4 +205,16 @@ tests =
         (anfRejectsNestedLambda (intFunTy 1) nestedLam)
     , testCase "ANF rejects nested type lambdas"
         (anfRejectsNestedLambda (ForAllTy (tyVar User "a" 72) intTy) nestedTyLam)
+      -- ANF keeps the pattern variables of an alternative with existentials
+      -- bound in the alternative, so it can't let-bind @h n@ at the top.
+    , testCase "ANF rejects moving expressions out of alternatives with existentials" $
+        assertErrorContainsIO "ANF would move expressions out of a case alternative" $
+          runExistentialANF (\_ n -> mkApps (Var kId) [Left (App (Var hId) (Var n)), Left (Var n)])
+      -- The same for an expression that only uses the existential type variable
+    , testCase "ANF rejects moving type variables out of alternatives with existentials" $
+        assertErrorContainsIO "ANF would move expressions out of a case alternative" $
+          runExistentialANF (\a n -> mkApps (Var kId) [Left (TyApp (Var pId) a), Left (Var n)])
+    , testCase "ANF keeps alternatives with existentials" $
+        runExistentialANF (\_ n -> mkApps (Var kId) [Left (Var n), Left (Var n)])
+          >>= assertAlphaEq (existentialCase (\_ n -> mkApps (Var kId) [Left (Var n), Left (Var n)]))
     ]

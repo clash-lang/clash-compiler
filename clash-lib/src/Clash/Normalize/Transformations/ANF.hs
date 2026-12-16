@@ -11,6 +11,7 @@
 
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TemplateHaskellQuotes #-}
 {-# LANGUAGE UnboxedTuples #-}
@@ -22,7 +23,7 @@ module Clash.Normalize.Transformations.ANF
   ) where
 
 import Control.Arrow ((***))
-import Control.Lens (_2)
+import Control.Lens (_1, _2)
 import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad.State (StateT, lift, modify, runStateT)
@@ -38,6 +39,7 @@ import Clash.Explicit.SimIO (SimIO)
 import Clash.Signal.Internal (Signal(..))
 
 import Clash.Core.DataCon (DataCon(..))
+import Clash.Core.FreeVars (freeLocalIds, termFreeTyVars, typeFreeVars)
 import Clash.Core.HasFreeVars (disjointFreeVars)
 import Clash.Core.HasType
 import Clash.Core.Name (mkUnsafeSystemName, nameOcc)
@@ -51,7 +53,8 @@ import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Type (Type, TypeView(..), coreView, tyView)
 import Clash.Core.Util (mkSelectorCase)
 import Clash.Core.Var (Id)
-import Clash.Core.VarEnv (InScopeSet, extendInScopeSet, extendInScopeSetList, mkVarSet)
+import Clash.Core.VarEnv
+  (InScopeSet, elemVarSet, extendInScopeSet, extendInScopeSetList, mkVarSet)
 import Clash.Netlist.Util (bindsExistentials)
 import Clash.Normalize.Transformations.Specialize (specialize)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
@@ -63,6 +66,7 @@ import Clash.Rewrite.Util
   (changed, isUntranslatable, mkAltName, mkArgName, mkDerivedName, mkTmBinderFor)
 import Clash.Rewrite.WorkFree (isConstant, isConstantNotClockReset)
 import Clash.Util (curLoc)
+import qualified Clash.Util.Interpolate as I
 
 {- [Note: ANF in Clash]
 ANF suitable for use in Clash can be described with the given types:
@@ -371,7 +375,20 @@ collectANF ctx (Case subj ty alts) = do
           -- See Note [ANF InScopeSet]
           tellBinders (patSels ++ [(altId,altExpr)])
           return (DataPat dc exts xs,Var altId)
-    doAlt _ _ alt@(DataPat {}, _) = return alt
+    -- The pattern variables stay bound in the alternative, so nothing ANF
+    -- moved out of it may use them. See 'existentialAltMsg'.
+    doAlt _ _ alt@(DataPat _ exts xs, _) = do
+      bndrs <- Lens.use _1
+      -- Term and type variables can share uniques, so check them separately
+      let idSet = mkVarSet xs
+          tvSet = mkVarSet exts
+          escapes (b, e) =
+               any (`elemVarSet` idSet) (Lens.toListOf freeLocalIds e)
+            || any (`elemVarSet` tvSet) (Lens.toListOf termFreeTyVars e)
+            || any (`elemVarSet` tvSet) (Lens.toListOf typeFreeVars (coreTypeOf b))
+      case filter escapes bndrs of
+        [] -> return alt
+        escaped -> error ($(curLoc) ++ "\n" ++ existentialAltMsg alt escaped)
     doAlt isSimIOAlt _ alt@(pat,altExpr) = do
       let lv = isLocalVar altExpr
       let altExprIsConstant = isConstant altExpr
@@ -407,6 +424,29 @@ collectANF _ e@(TyLam {}) = error $ $(curLoc) ++ nestedLambdaMsg e
 
 collectANF _ e = return e
 {-# SCC collectANF #-}
+
+-- | ANF does not let-bind the pattern variables of an alternative that binds
+-- existential type variables: their types can mention those type variables,
+-- which are not in scope at the top of the term. So ANF must not move any
+-- expression that uses them out of the alternative either.
+existentialAltMsg :: Alt -> [LetBinding] -> String
+existentialAltMsg (pat, e) bndrs = [I.i|
+  Internal error: ANF would move expressions out of a case alternative that
+  binds existential type variables, which leaves the variables bound by the
+  pattern free. Please report this as an issue.
+
+  Pattern:
+
+    #{showPpr pat}
+
+  Alternative:
+
+    #{showPpr e}
+
+  Expressions moved out of it:
+
+    #{showPpr bndrs}
+  |]
 
 nestedLambdaMsg :: Term -> String
 nestedLambdaMsg e =
