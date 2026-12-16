@@ -8,7 +8,8 @@ import Test.Tasty.HUnit
 import Clash.Annotations.SynthesisAttributes (Attr (BoolAttr))
 import Clash.Core.Name (NameSort (User), nameUniq)
 import Clash.Core.TyCon (AlgTyConRhs (DataTyCon, NewTyCon), TyCon (..))
-import Clash.Core.Type (Type (..), findFunSubst, mkFunTy, mkTyConTy, normalizeType)
+import Clash.Core.Type
+  (Type (..), findFunSubst, mkFunTy, mkTyConApp, mkTyConTy, normalizeType)
 import Clash.Core.TysPrim (liftedTypeKind)
 import qualified Clash.Data.UniqMap as UniqMap
 
@@ -25,6 +26,11 @@ tests = testGroup "Clash.Tests.Core.Type"
       normalize (AnnType attrs wrapTy) @?= AnnType attrs intTy
   , testCase "normalizeType normalizes arguments of type variables" $
       normalize (AppTy f wrapTy) @?= AppTy f intTy
+  , testCase "normalizeType unwraps nested newtypes" $
+      normalize (idAt (idAt intTy)) @?= intTy
+  , testCase "normalizeType stops on recursive newtypes" $ do
+      normalize sTy @?= box sTy
+      normalize tTy @?= pair tTy tTy
   ]
  where
   -- Model newtype Wrap = MkWrap Int
@@ -40,8 +46,46 @@ tests = testGroup "Clash.Tests.Core.Type"
     , tyConFamilyInst = Nothing
     }
   normalize =
-    normalizeType (UniqMap.fromList [(wrapName, wrap), (tyConName intTyCon, intTyCon)])
+    normalizeType $ UniqMap.fromList
+      [ (tyConName tc, tc)
+      | tc <- [wrap, intTyCon, boxTc, pairTc, idTc, sTc, tTc] ]
   attrs = [BoolAttr "keep" True]
+
+  algTyCon nm arity rhs = AlgTyCon
+    { tyConUniq = nameUniq nm
+    , tyConName = nm
+    , tyConKind = foldr mkFunTy liftedTypeKind (replicate arity liftedTypeKind)
+    , tyConArity = arity
+    , algTcRhs = rhs
+    , isClassTc = False
+    , tyConFamilyInst = Nothing
+    }
+  newtypeTc nm dcNm dcUniq tvs rhs =
+    algTyCon nm (length tvs) $ NewTyCon
+      (mkDataCon dcNm dcUniq tvs [] [rhs] (mkTyConApp nm (map VarTy tvs)))
+      (tvs, rhs)
+
+  -- Model data Box a, data Pair a b and newtype Id a = MkId a
+  boxName = parseTyConName "Box"
+  boxTc = algTyCon boxName 1 (DataTyCon [])
+  box t = mkTyConApp boxName [t]
+  pairName = parseTyConName "Pair"
+  pairTc = algTyCon pairName 2 (DataTyCon [])
+  pair t1 t2 = mkTyConApp pairName [t1, t2]
+  idName = parseTyConName "Id"
+  idTv = tyVar User "a" 10
+  idTc = newtypeTc idName "MkId" 11 [idTv] (VarTy idTv)
+  idAt t = mkTyConApp idName [t]
+
+  -- Model newtype S = MkS (Box S)
+  sName = parseTyConName "S"
+  sTy = mkTyConTy sName
+  sTc = newtypeTc sName "MkS" 12 [] (box sTy)
+
+  -- Model newtype T = MkT (Pair T T)
+  tName = parseTyConName "T"
+  tTy = mkTyConTy tName
+  tTc = newtypeTc tName "MkT" 13 [] (pair tTy tTy)
   f = VarTy (kindedTyVar User "f" 4 (mkFunTy liftedTypeKind liftedTypeKind))
 
   -- Model a data instance F Int, with representation type RInt.
