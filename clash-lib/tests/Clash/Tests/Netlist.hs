@@ -58,7 +58,7 @@ mkFunAppLocalShadowingGlobal = do
       dst = Id.unsafeMake "result"
   (decls, _) <-
     runNetlistMonad
-      (_clashEnv env) (error "evaluator") False bs mempty
+      (_clashEnv env) (error "evaluator") False bs bs mempty
       (_typeTranslator env) True be ids "" mempty
       (mkFunApp Concurrent dst xLocal [] [])
   case decls of
@@ -92,7 +92,7 @@ mkFunInputLocalShadowingGlobal = do
       compNames = unitVarEnv fGlobal (Id.unsafeMake "f")
   result <- try $
     runNetlistMonad
-      (_clashEnv env) (error "evaluator") False bs mempty
+      (_clashEnv env) (error "evaluator") False bs bs mempty
       (_typeTranslator env) True be ids "" compNames
       (mkBlackBoxContext "prim" Concurrent [res] [Left (Var fLocal)])
   case result of
