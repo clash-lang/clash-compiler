@@ -16,6 +16,7 @@ The repository contains the following test suites:
 | `clash-prelude`  | `doctests`             | Doctests for `clash-prelude`                          |
 | `clash-lib`      | `unittests`            | Unit tests for `clash-lib`                            |
 | `clash-lib`      | `doctests`             | Doctests for `clash-lib`                              |
+| `clash-ghc`      | `unittests`            | Unit tests for the evaluator's primitives             |
 | `clash-testsuite`| (executable)           | End-to-end compiler tests; see below                  |
 
 Copy-pastable commands:
@@ -25,6 +26,7 @@ cabal run clash-prelude:unittests
 cabal run clash-prelude:doctests
 cabal run clash-lib:unittests
 cabal run clash-lib:doctests
+cabal run clash-ghc:unittests
 cabal run clash-testsuite -- --auto-detect-tools -j$(nproc)
 ```
 

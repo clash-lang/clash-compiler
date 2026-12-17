@@ -123,7 +123,8 @@ primitives =
 
   , primStepEntry $(textNameLit 'GHC.Classes.divInt#) $ \case
       PrimStepContext{..} | Just (i,j) <- intLiterals args
-        -> reduce (catchDivByZero (integerToIntLiteral (i `div` j)))
+        -> reduce $ catchArithException
+             (Literal (IntLiteral (toInteger (fromInteger i `div` fromInteger j :: Int))))
       _ -> Nothing
 
 
