@@ -886,6 +886,7 @@ runClashTest t3105Env = defaultMain
           , expectClashFail=Just (def, "This binder has a non-representable return type and can't be normalized")
           }
         , runTest "T3477_readback_sharing" def
+        , outputTest "T3577" def{hdlTargets=[Verilog], hdlSim=[]}
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only

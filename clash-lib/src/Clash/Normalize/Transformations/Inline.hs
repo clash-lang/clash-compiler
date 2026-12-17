@@ -67,7 +67,7 @@ import Clash.Core.FreeVars
   (countFreeOccurances, freeLocalIds)
 import Clash.Core.HasFreeVars
 import Clash.Core.HasType
-import Clash.Core.Name (Name(..), NameSort(..))
+import Clash.Core.Name (Name(..), NameSort(..), appendToName)
 import Clash.Core.Pretty (PrettyOptions(..), showPpr, showPpr')
 import Clash.Core.Subst
 import qualified Clash.Core.Term as Term
@@ -76,6 +76,7 @@ import Clash.Core.Term
   , bindToList, collectArgs, collectArgsTicks, collectTicks, mkApps , mkTicks
   , stripTicks)
 import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
+import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Type
   (TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
 import Clash.Core.Util (isSignalType, primUCo, renameIds)
@@ -99,7 +100,8 @@ import Clash.Rewrite.Types
   , inlineWFCacheLimit, primitives)
 import Clash.Rewrite.Util
   ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
-  , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
+  , isUntranslatable, isUntranslatableType, isVoidWrapper, mkTmBinderFor
+  , zoomExtra)
 import Clash.Rewrite.WorkFree (isWorkFreeIsh)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Normalize.Util
@@ -692,10 +694,40 @@ inlineOrLiftNonRep =
 inlineOrLiftNonRepWorker
   :: HasCallStack
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
-inlineOrLiftNonRepWorker ctx eLet bind body =
-    inlineOrLiftBinders nonRepTest inlineTest ctx eLet bind body
+inlineOrLiftNonRepWorker ctx@(TransformContext is0 _) eLet bind body = do
+  -- See Note [Share the subject of a lifted non-representable binder]
+  tcm <- Lens.view tcCache
+  splits <- mapM (shareSubject tcm) bndrs
+  if any Maybe.isJust splits
+    then changed (Letrec (concat (zipWith (Maybe.fromMaybe . pure) bndrs splits)) body)
+    else inlineOrLiftBinders nonRepTest inlineTest ctx eLet bind body
   where
+    bndrs = bindToList bind
     bodyFreeOccs = countFreeOccurances body
+
+    -- Split @x = case subj of alts@ into @s = subj; x = case s of alts@ if @x@
+    -- is a non-representable binder that will be lifted, and @subj@ is a
+    -- representable expression that does work.
+    shareSubject
+      :: TyConMap -> (Id, Term) -> NormalizeSession (Maybe [(Id, Term)])
+    shareSubject tcm b@(i, collectTicks -> (Case subj ty alts, ticks))
+      | not (isVarTerm (stripTicks subj))
+      , not (inlineTest eLet b)
+      , i `notElemFreeVars` subj
+      , not (isWorkFreeIsh tcm subj)
+      = do
+        nonRepBndr <- nonRepTest b
+        nonRepSubj <- isUntranslatableType False (inferCoreTypeOf tcm subj)
+        if nonRepBndr && not nonRepSubj then do
+          let is1 = extendInScopeSetList is0 (map fst bndrs)
+          s <- mkTmBinderFor is1 tcm (appendToName (varName i) "_case_scrut") subj
+          pure (Just [(s, subj), (i, mkTicks (Case (Var s) ty alts) ticks)])
+        else
+          pure Nothing
+    shareSubject _ _ = pure Nothing
+
+    isVarTerm (Var _) = True
+    isVarTerm _ = False
 
     nonRepTest :: (Id, Term) -> NormalizeSession Bool
     nonRepTest (Id {varType = ty}, _) = isUntranslatableType False ty
@@ -716,6 +748,43 @@ inlineOrLiftNonRepWorker ctx eLet bind body =
         , maybe False (>1) (lookupVarEnv id_ bodyFreeOccs)
         ]
 {-# SCC inlineOrLiftNonRepWorker #-}
+
+{- Note [Share the subject of a lifted non-representable binder]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC desugars a lazy pattern match such as
+
+  named f i = (SimOnly (Node t), a, b)
+   where
+    (SimOnly t, a, b) = f i
+
+to a binder that holds all the variables of the pattern, and a projection out
+of it for every use:
+
+  let t_a_b :: (Tree, a, b)
+      t_a_b = case f i of (ds, a, b) -> case ds of SimOnly t -> (t, a, b)
+  in  (SimOnly (Node (case t_a_b of (t,_,_) -> t)), case t_a_b of (_,a,_) -> a, ..)
+
+When 'Tree' is not representable, neither is @t_a_b@. As it is used more than
+once, 'inlineOrLiftNonRep' lifts it to a global function, and 'inlineNonRep'
+then inlines that function at every projection. That duplicates @f i@. If @f i@
+is a call to a global function, CSE merges the copies later on. But when 'named'
+is specialized on a global function (see 'specialize''), the body of that
+function is part of @f i@. CSE does not merge the copies of the recursive
+let-bindings of, for example, a register with feedback, so the circuit ends up
+with multiple registers.
+
+We therefore first let-bind the subject of the case-expression:
+
+  let s     = f i
+      t_a_b = case s of (ds, a, b) -> case ds of SimOnly t -> (t, a, b)
+
+Only @case s of ..@ is then lifted and duplicated, and every projection refers
+to the same @s@.
+
+We only do this when the subject does work and is representable: if it is
+work-free, duplicating it is harmless (and 'bindConstantVar' would inline it
+again); if it is not representable, @s@ would be inlined or lifted in turn.
+-}
 
 -- | Inline anything of type `SimIO`: IO actions cannot be shared
 inlineSimIO :: Transformation
