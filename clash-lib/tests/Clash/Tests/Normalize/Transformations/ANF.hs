@@ -11,15 +11,17 @@
 
 module Clash.Tests.Normalize.Transformations.ANF (tests) where
 
+import qualified Control.Lens as Lens
 import Data.Default (def)
 
 import Test.Tasty
 import Test.Tasty.HUnit
 
 import Clash.Core.DataCon (DataCon)
+import Clash.Core.FreeVars (freeLocalIds)
 import Clash.Core.Name (NameSort (User), noSrcSpan)
 import Clash.Core.Term
-  ( Bind (..), IsMultiPrim (SingleResult), PrimInfo (..)
+  ( Bind (..), IsMultiPrim (SingleResult), Pat (DataPat), PrimInfo (..)
   , PrimUnfolding (NoUnfolding), Term (..), WorkInfo (WorkVariable), mkApps )
 import Clash.Core.Type (Type (..), mkFunTy)
 import Clash.Core.Var (Id, Var (varUniq))
@@ -34,8 +36,8 @@ import Clash.Util.Supply (Supply, newSupply)
 
 import Test.Clash.Rewrite
   ( assertAlphaEq, assertErrorContainsIO, assertNoFreeLocals, assertNoShadowing
-  , globalId, inScopeOf, intFunTy, intId, intLit, intTy, letBinders, mkDataCon
-  , parseTyConTy, runSingleTransformation, showPprU, tyVar )
+  , globalId, inScopeOf, intFunTy, intId, intLit, intTy, letBinders, localId
+  , mkDataCon, parseTyConTy, runSingleTransformation, showPprU, tyVar )
 
 nonRepANFR :: NormRewrite
 nonRepANFR = $(asRewriteQ nonRepANF)
@@ -164,6 +166,56 @@ nestedLam = Lam z (App (Var hId) (Var z))
 nestedTyLam :: Term
 nestedTyLam = TyLam (tyVar User "a" 72) (intLit 1)
 
+-- | @case s of MkE (y :: a) (n :: Int) -> body@, where @MkE :: forall a. a ->
+-- Int -> E@ binds the existential type variable @a@.
+existentialCase :: (Type -> Id -> Term) -> Term
+existentialCase body =
+  Case (Var s) intTy [(DataPat mkE [a] [y, n], body (VarTy a) n)]
+ where
+  a = tyVar User "a" 80
+  mkE = mkDataCon "MkE" 1002 [] [a] [VarTy a, intTy] (parseTyConTy "E")
+  s = localId User "s" 81 (parseTyConTy "E")
+  y = localId User "y" 82 (VarTy a)
+  n = intId User "n" 83
+
+-- | Global function @p :: forall b. Int@
+pId :: Id
+pId = globalId User "p" 84 (ForAllTy (tyVar User "b" 85) intTy)
+
+-- | Run 'makeANF' on 'existentialCase'
+runExistentialANF :: (Type -> Id -> Term) -> IO Term
+runExistentialANF body =
+  runSingleTransformation def def (inScopeOf [s]) makeANF (existentialCase body)
+ where
+  s = localId User "s" 81 (parseTyConTy "E")
+
+-- | @case s of MkF \@a -> body@, where @MkF :: forall a. F@ binds the
+-- existential type variable @a@, which none of its fields mention.
+unusedExistentialCase :: (Type -> Term) -> Term
+unusedExistentialCase body =
+  Case (Var s) intTy [(DataPat mkF [a] [], body (VarTy a))]
+ where
+  a = tyVar User "a" 90
+  mkF = mkDataCon "MkF" 1003 [] [a] [] (parseTyConTy "F")
+  s = localId User "s" 91 (parseTyConTy "F")
+
+-- | Run 'makeANF' on 'unusedExistentialCase'
+runUnusedExistentialANF :: (Type -> Term) -> IO Term
+runUnusedExistentialANF body =
+  runSingleTransformation def def (inScopeOf [s, xId]) makeANF (unusedExistentialCase body)
+ where
+  s = localId User "s" 91 (parseTyConTy "F")
+
+-- | Run 'makeANF' on @k e (let m = h x in m)@, where @m@ has the given
+-- unique. ANF moves the let-binding of @m@ to the top of the term, next to
+-- the expressions it moves out of @e@.
+runANFBesideLet :: Unique -> Term -> IO Term
+runANFBesideLet mUniq e =
+  runSingleTransformation def def (inScopeOf (Lens.toListOf freeLocalIds tm)) makeANF tm
+ where
+  m = intId User "m" mUniq
+  tm = mkApps (Var kId) [Left e, Left (Letrec [(m, App (Var hId) (Var xId))] (Var m))]
+
 tests :: TestTree
 tests =
   testGroup
@@ -182,4 +234,42 @@ tests =
         (anfRejectsNestedLambda (intFunTy 1) nestedLam)
     , testCase "ANF rejects nested type lambdas"
         (anfRejectsNestedLambda (ForAllTy (tyVar User "a" 72) intTy) nestedTyLam)
+      -- ANF keeps the pattern variables of an alternative with existentials
+      -- bound in the alternative, so it can't let-bind @h n@ at the top.
+    , testCase "ANF rejects moving expressions out of alternatives with existentials" $
+        assertErrorContainsIO "ANF moved expressions out of the scope of variables they use" $
+          runExistentialANF (\_ n -> mkApps (Var kId) [Left (App (Var hId) (Var n)), Left (Var n)])
+      -- The same for an expression that only uses the existential type variable
+    , testCase "ANF rejects moving type variables out of alternatives with existentials" $
+        assertErrorContainsIO "ANF moved expressions out of the scope of variables they use" $
+          runExistentialANF (\a n -> mkApps (Var kId) [Left (TyApp (Var pId) a), Left (Var n)])
+    , testCase "ANF keeps alternatives with existentials" $
+        runExistentialANF (\_ n -> mkApps (Var kId) [Left (Var n), Left (Var n)])
+          >>= assertAlphaEq (existentialCase (\_ n -> mkApps (Var kId) [Left (Var n), Left (Var n)]))
+      -- ANF can never let-bind the existential type variables themselves, also
+      -- not when no pattern variable has a type that mentions them.
+    , testCase "ANF rejects moving type variables out of alternatives with unused existentials" $
+        assertErrorContainsIO "ANF moved expressions out of the scope of variables they use" $
+          runUnusedExistentialANF (\a -> App (Var hId) (TyApp (Var pId) a))
+      -- The same when the whole alternative is moved
+    , testCase "ANF rejects moving alternatives that use an existential" $
+        assertErrorContainsIO "ANF moved expressions out of the scope of variables they use" $
+          runUnusedExistentialANF (TyApp (Var pId))
+    , testCase "ANF moves expressions that don't use the existential" $
+        let c = intId User "c" 92 in
+        runUnusedExistentialANF (\_ -> App (Var hId) (Var xId))
+          >>= assertAlphaEq
+                (Letrec [(c, App (Var hId) (Var xId))] (unusedExistentialCase (\_ -> Var c)))
+      -- ANF finds the variables above because they end up free. It gives all
+      -- binders their own unique first, so that a let-binder with the unique
+      -- of such a variable can't capture it. Here @m@ has the unique of @n@.
+    , testCase "ANF rejects moving expressions even if a let-binder has the unique of their variable" $
+        assertErrorContainsIO "ANF moved expressions out of the scope of variables they use" $
+          runANFBesideLet 83 $
+            existentialCase (\_ n -> mkApps (Var kId) [Left (App (Var hId) (Var n)), Left (Var n)])
+      -- The same for a let-binder with the unique of the type variable @a@
+    , testCase "ANF rejects moving type variables even if a let-binder has their unique" $
+        assertErrorContainsIO "ANF moved expressions out of the scope of variables they use" $
+          runANFBesideLet 90 $
+            unusedExistentialCase (\a -> App (Var hId) (TyApp (Var pId) a))
     ]
