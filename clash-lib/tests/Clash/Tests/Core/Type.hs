@@ -1,15 +1,19 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module Clash.Tests.Core.Type (tests) where
 
 import Test.Tasty
 import Test.Tasty.HUnit
 
+import Clash.Annotations.SynthesisAttributes (Attr (BoolAttr))
 import Clash.Core.Name (NameSort (User), nameUniq)
-import Clash.Core.TyCon (AlgTyConRhs (DataTyCon), TyCon (..))
-import Clash.Core.Type (Type (..), findFunSubst, mkTyConTy)
+import Clash.Core.TyCon (AlgTyConRhs (DataTyCon, NewTyCon), TyCon (..))
+import Clash.Core.Type (Type (..), findFunSubst, mkFunTy, mkTyConTy, normalizeType)
 import Clash.Core.TysPrim (liftedTypeKind)
 import qualified Clash.Data.UniqMap as UniqMap
 
-import Test.Clash.Rewrite (intTy, kindedTyVar, parseTyConName, parseTyConTy, tyVar)
+import Test.Clash.Rewrite
+  (intTy, intTyCon, kindedTyVar, mkDataCon, parseTyConName, parseTyConTy, tyVar)
 
 tests :: TestTree
 tests = testGroup "Clash.Tests.Core.Type"
@@ -17,8 +21,29 @@ tests = testGroup "Clash.Tests.Core.Type"
       match repArg sourceArg @?= Just repArg
       match sourceArg repArg @?= Just sourceArg
       match repArg (forallAt (familyAt (parseTyConTy "Bool"))) @?= Nothing
+  , testCase "normalizeType normalizes under annotations" $
+      normalize (AnnType attrs wrapTy) @?= AnnType attrs intTy
+  , testCase "normalizeType normalizes arguments of type variables" $
+      normalize (AppTy f wrapTy) @?= AppTy f intTy
   ]
  where
+  -- Model newtype Wrap = MkWrap Int
+  wrapName = parseTyConName "Wrap"
+  wrapTy = mkTyConTy wrapName
+  wrap = AlgTyCon
+    { tyConUniq = nameUniq wrapName
+    , tyConName = wrapName
+    , tyConKind = liftedTypeKind
+    , tyConArity = 0
+    , algTcRhs = NewTyCon (mkDataCon "MkWrap" 3 [] [] [intTy] wrapTy) ([], intTy)
+    , isClassTc = False
+    , tyConFamilyInst = Nothing
+    }
+  normalize =
+    normalizeType (UniqMap.fromList [(wrapName, wrap), (tyConName intTyCon, intTyCon)])
+  attrs = [BoolAttr "keep" True]
+  f = VarTy (kindedTyVar User "f" 4 (mkFunTy liftedTypeKind liftedTypeKind))
+
   -- Model a data instance F Int, with representation type RInt.
   familyAt = AppTy (parseTyConTy "F")
   repName = parseTyConName "RInt"
