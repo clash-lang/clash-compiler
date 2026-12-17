@@ -63,7 +63,7 @@ benchFile idirs src = do
                          Clash.Backend.name hdlState' </>
                          takeWhile (/= '.') topEntityS
   (netlist,_,_) <-
-    genNetlist env ghcEvaluator False transformedBindings topEntityMap compNames
+    genNetlist env ghcEvaluator False transformedBindings transformedBindings topEntityMap compNames
                (ghcTypeToHWType (opt_intWidth (envOpts env)))
                ite (SomeBackend hdlState') seen hdlDir prefixM topEntity
   netlist `deepseq` putStrLn ".. done\n"

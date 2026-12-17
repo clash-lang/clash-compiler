@@ -284,6 +284,10 @@ data NetlistEnv
   -- 'Clash.Annotations.SynthesisAttributes.annotateReg'
   , _peEvaluator :: Evaluator
   -- ^ Evaluator to evaluate a term to Normal Form
+  , _unnormalizedBindings :: BindingMap
+  -- ^ Global binders from before normalization. Compile-time values, such as
+  -- synthesis attributes, are evaluated with these: they can refer to globals
+  -- that are not components.
   }
 
 data ComponentMeta = ComponentMeta

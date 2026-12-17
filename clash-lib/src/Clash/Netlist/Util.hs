@@ -1927,8 +1927,10 @@ withTicks ticks0 k = do
       LitTy (NumTy n)
         | Just (SomeNat (Proxy :: Proxy n)) <- someNatVal n
         -> if isClosed attrs0 then do
-            -- Step 1. Evaluate to normal form
-            nm <- Lens.use bindings
+            -- Step 1. Evaluate to normal form. The attributes can refer to
+            -- global constants that are not components, e.g. when GHC's full
+            -- laziness floated them out, so use the unnormalized bindings.
+            nm <- Lens.view unnormalizedBindings
             ids <- State.liftIO newSupply
             eval <- Lens.view peEvaluator
             let attrsTy = inferCoreTypeOf tcm attrs0
@@ -1983,7 +1985,7 @@ affixName
   :: Text
   -> NetlistMonad Text
 affixName nm0 = do
-  NetlistEnv _ pre suf _ _ _ <- ask
+  NetlistEnv _ pre suf _ _ _ _ <- ask
   let nm1 = if Text.null pre then nm0 else pre <> "_" <> nm0
       nm2 = if Text.null suf then nm1 else nm1 <> "_" <> suf
   return nm2
