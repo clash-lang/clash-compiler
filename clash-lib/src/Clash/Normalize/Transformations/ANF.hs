@@ -11,6 +11,7 @@
 
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TemplateHaskellQuotes #-}
 {-# LANGUAGE UnboxedTuples #-}
@@ -38,9 +39,11 @@ import Clash.Explicit.SimIO (SimIO)
 import Clash.Signal.Internal (Signal(..))
 
 import Clash.Core.DataCon (DataCon(..))
+import Clash.Core.FreeVars (freeLocalVars, typeFreeVars)
 import Clash.Core.HasFreeVars (disjointFreeVars)
 import Clash.Core.HasType
 import Clash.Core.Name (mkUnsafeSystemName, nameOcc)
+import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst (deshadowLetExpr, freshenTm)
 import Clash.Core.Term
   ( Alt, CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
@@ -50,7 +53,9 @@ import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Type (Type, TypeView(..), coreView, tyView)
 import Clash.Core.Util (mkSelectorCase)
 import Clash.Core.Var (Id)
-import Clash.Core.VarEnv (InScopeSet, extendInScopeSet, extendInScopeSetList, mkVarSet)
+import Clash.Core.VarEnv
+  ( InScopeSet, VarSet, differenceVarSet, elemVarSet, eltsVarSet
+  , extendInScopeSet, extendInScopeSetList, mkVarSet, nullVarSet )
 import Clash.Netlist.Util (bindsExistentials)
 import Clash.Normalize.Transformations.Specialize (specialize)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
@@ -62,6 +67,7 @@ import Clash.Rewrite.Util
   (changed, isUntranslatable, mkAltName, mkArgName, mkDerivedName, mkTmBinderFor)
 import Clash.Rewrite.WorkFree (isConstant, isConstantNotClockReset)
 import Clash.Util (curLoc)
+import qualified Clash.Util.Interpolate as I
 
 {- [Note: ANF in Clash]
 ANF suitable for use in Clash can be described with the given types:
@@ -160,6 +166,8 @@ makeANF ctx@(TransformContext is0 _) e0 = do
     -- new binders, we need to make sure those names do not conflict with _any_
     -- of the existing binders in the expression.
     --
+    -- The check for escaped variables below relies on the unique binders too.
+    --
     -- See also Note [ANF InScopeSet]
     let (is2,e1) = freshenTm is0 e0
     ((e2,(bndrs,_)),Monoid.getAny -> hasChanged) <-
@@ -169,8 +177,14 @@ makeANF ctx@(TransformContext is0 _) e0 = do
       _  -> do
         let (e3,ticks) = collectTicks e2
             (srcTicks,nmTicks) = partitionTicks ticks
+            e4 = Letrec bndrs (mkTicks e3 srcTicks)
+            -- XXX: This check critically relies on ANF freshening the whole term (`freshenTm`)
+            freeVars = mkVarSet . Lens.toListOf freeLocalVars
+            escaped = freeVars e4 `differenceVarSet` freeVars e0
+        Monad.unless (nullVarSet escaped) $
+          error ($(curLoc) ++ "\n" ++ escapedVarsMsg escaped bndrs)
         -- Ensure that `AppendName` ticks still scope over the entire expression
-        changed (mkTicks (Letrec bndrs (mkTicks e3 srcTicks)) nmTicks)
+        changed (mkTicks e4 nmTicks)
 {-# SCC makeANF #-}
 
 type NormRewriteW = Transform (StateT ([LetBinding],InScopeSet) NormalizeSession)
@@ -399,6 +413,28 @@ collectANF ctx (Case subj ty alts) = do
 
 collectANF _ e = return e
 {-# SCC collectANF #-}
+
+-- | ANF moves the let-bindings it collects to the top of the term. The
+-- variables bound by the pattern of a case alternative are not in scope there,
+-- unless ANF let-binds them too. It can't do that for existential type
+-- variables, nor for pattern variables whose types mention them.
+escapedVarsMsg :: VarSet -> [LetBinding] -> String
+escapedVarsMsg escaped bndrs = [I.i|
+  Internal error: ANF moved expressions out of the scope of variables they
+  use. Please report this as an issue.
+
+  Variables:
+
+    #{showPpr (eltsVarSet escaped)}
+
+  Expressions that use them:
+
+    #{showPpr (filter usesEscaped bndrs)}
+  |]
+ where
+  usesEscaped (b, e) =
+       any (`elemVarSet` escaped) (Lens.toListOf freeLocalVars e)
+    || any (`elemVarSet` escaped) (Lens.toListOf typeFreeVars (coreTypeOf b))
 
 -- | Bring an application of a DataCon or Primitive in ANF, when the argument is
 -- is considered non-representable
