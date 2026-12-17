@@ -377,6 +377,7 @@ standInTyCon unique name arity fieldCounts = tyCon
     , tyConArity = arity
     , algTcRhs = DataTyCon (zipWith constructor [1 ..] fieldCounts)
     , isClassTc = False
+    , tyConFamilyInst = Nothing
     }
   constructor tag fields = MkData
     { dcName = mkUnsafeSystemName name (unique + fromIntegral tag)
