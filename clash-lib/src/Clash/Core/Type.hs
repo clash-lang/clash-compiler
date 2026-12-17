@@ -750,10 +750,15 @@ isIntegerTy _ = False
 -- | Normalize a type, looking through Signals and newtypes
 --
 -- For example: @Signal a (Vec (6-1) (Unsigned (3+1)))@ normalizes to @Vec 5 (Unsigned 4)@
+--
+-- Stops at a newtype it is already unwrapping, such as the inner @S@ of
+-- @newtype S = S [S]@.
 normalizeType :: TyConMap -> Type -> Type
-normalizeType tcMap = go
+normalizeType tcMap = go []
   where
-  go ty = case tyView ty of
+  -- @seen@ holds the newtypes unwrapped on the way to @ty@, so that a recursive
+  -- newtype such as @newtype S = S [S]@ is not unwrapped forever.
+  go seen ty = case tyView ty of
     TyConApp tcNm args
       -- These Clash types are implemented with newtypes.
       -- We need to keep these newtypes because they define the width of the numbers.
@@ -762,19 +767,22 @@ normalizeType tcMap = go
         nameOcc tcNm == "Clash.Sized.Internal.Index.Index"         ||
         nameOcc tcNm == "Clash.Sized.Internal.Signed.Signed"       ||
         nameOcc tcNm == "Clash.Sized.Internal.Unsigned.Unsigned"
-      -> mkTyConApp tcNm (map go args)
+      -> mkTyConApp tcNm (map (go seen) args)
       | otherwise
       -> case UniqMap.find tcNm tcMap of
           -- Unwrapping a newtype instance here would lose its family.
           -- See Note [Data family representations].
           AlgTyCon{algTcRhs = NewTyCon{}, tyConFamilyInst = Just _}
-             -> mkTyConApp tcNm (map go args)
+             -> mkTyConApp tcNm (map (go seen) args)
           AlgTyCon {algTcRhs = (NewTyCon _ nt)}
-             -> case newTyConInstRhs nt args of
-                  Just ty' -> go ty'
-                  Nothing  -> ty
+             | ty `elem` seen
+             -> ty
+             | Just ty' <- newTyConInstRhs nt args
+             -> go (ty:seen) ty'
+             | otherwise
+             -> ty
           _ ->
-             let args' = map go args
+             let args' = map (go seen) args
                  ty' = mkTyConApp tcNm args'
              in case reduceTypeFamily tcMap ty' of
                -- TODO Instead of recursing here, reduceTypeFamily should
@@ -784,12 +792,16 @@ normalizeType tcMap = go
                -- It may be a good idea to keep reduceTypeFamily only reducing
                -- one family, and definiing reduceTypeFamilies to reduce all
                -- it encounters in one traversal.
-               Just ty'' -> go ty''
+               Just ty'' -> go seen ty''
                Nothing  -> ty'
-    FunTy ty1 ty2 -> mkFunTy (go ty1) (go ty2)
-    OtherType (ForAllTy tyvar ty')
-      -> ForAllTy tyvar (go ty')
-    _ -> ty
+    FunTy ty1 ty2 -> mkFunTy (go seen ty1) (go seen ty2)
+    OtherType other -> case other of
+      ForAllTy tyvar ty' -> ForAllTy tyvar (go seen ty')
+      AnnType attrs ty' -> AnnType attrs (go seen ty')
+      AppTy ty1 ty2 -> AppTy (go seen ty1) (go seen ty2)
+      VarTy {} -> ty
+      ConstTy {} -> ty
+      LitTy {} -> ty
 
 isClassTy
   :: TyConMap
