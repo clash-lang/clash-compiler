@@ -90,14 +90,14 @@ runToNetlistStage target f src = do
 
   fmap (\(_,x,_) -> force (P.map snd (OMap.assocs x))) $
     netlistFrom
-      (env, transformedBindings, tes2, compNames, te, initIs)
+      (env, designBindings design, transformedBindings, tes2, compNames, te, initIs)
  where
   opts = f mkClashOpts
   backend = initBackend @(TargetToState target) opts
   hdl = buildTargetToHdl target
 
-  netlistFrom (env, bm, tes, compNames, te, seen) =
-    genNetlist env ghcEvaluator False bm tes compNames (ghcTypeToHWType (opt_intWidth opts))
+  netlistFrom (env, unnormalized, bm, tes, compNames, te, seen) =
+    genNetlist env ghcEvaluator False unnormalized bm tes compNames (ghcTypeToHWType (opt_intWidth opts))
       ite (SomeBackend hdlSt) seen hdlDir Nothing te
    where
     teS     = Text.unpack . nameOcc $ varName te

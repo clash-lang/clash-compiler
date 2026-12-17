@@ -93,6 +93,8 @@ genNetlist
   -> Bool
   -- ^ Whether this we're compiling a testbench (suppresses certain warnings)
   -> BindingMap
+  -- ^ Global binders from before normalization
+  -> BindingMap
   -- ^ Global binders
   -> VarEnv TopEntityT
   -- ^ TopEntity annotations
@@ -114,9 +116,9 @@ genNetlist
   -> Id
   -- ^ Name of the @topEntity@
   -> IO (Component, ComponentMap, IdentifierSet)
-genNetlist env eval isTb globals tops topNames typeTrans ite be seen0 dir prefixM topEntity = do
+genNetlist env eval isTb unnormalized globals tops topNames typeTrans ite be seen0 dir prefixM topEntity = do
   ((_meta, topComponent), s) <-
-    runNetlistMonad env eval isTb globals tops typeTrans ite be seen1 dir componentNames_
+    runNetlistMonad env eval isTb unnormalized globals tops typeTrans ite be seen1 dir componentNames_
       $ genComponent topEntity
   return (topComponent, _components s, seen1)
  where
@@ -129,6 +131,8 @@ runNetlistMonad
   -> Evaluator
   -> Bool
   -- ^ Whether this we're compiling a testbench (suppresses certain warnings)
+  -> BindingMap
+  -- ^ Global binders from before normalization
   -> BindingMap
   -- ^ Global binders
   -> VarEnv TopEntityT
@@ -149,8 +153,8 @@ runNetlistMonad
   -> NetlistMonad a
   -- ^ Action to run
   -> IO (a, NetlistState)
-runNetlistMonad env eval isTb s tops typeTrans ite be seenIds_ dir componentNames_
-  = flip runReaderT (NetlistEnv env "" "" Nothing [] eval)
+runNetlistMonad env eval isTb unnormalized s tops typeTrans ite be seenIds_ dir componentNames_
+  = flip runReaderT (NetlistEnv env "" "" Nothing [] eval unnormalized)
   . flip runStateT s'
   . runNetlist
   where
