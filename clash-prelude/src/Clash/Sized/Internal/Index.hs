@@ -136,6 +136,7 @@ import Clash.XException
 
 {- $setup
 >>> import Clash.Sized.Internal.Index
+>>> import Clash.Class.Resize (truncateB)
 -}
 
 type role Index nominal
@@ -559,13 +560,22 @@ instance KnownNat n => FiniteBits (Index n) where
   countLeadingZeros  i = countLeadingZeros  (pack# i)
   countTrailingZeros i = countTrailingZeros (pack# i)
 
+-- | 'resize' and 'truncateB' drop the most significant bits that do not fit,
+-- like @'unpack' . 'resize' . 'pack'@. If the remaining bits are out of bounds
+-- for the result type, the result is an 'Clash.XException.XException'.
+--
+-- >>> truncateB (19 :: Index 20) :: Index 10
+-- 3
+-- >>> truncateB (7 :: Index 8) :: Index 7
+-- *** Exception: X: Clash.Sized.Index: result 7 is out of bounds: [0..6]
+-- ...
 instance Resize Index where
   resize     = resize#
   zeroExtend = extend
   truncateB  = resize#
 
-resize# :: KnownNat m => Index n -> Index m
-resize# (I i) = fromInteger_INLINE i
+resize# :: forall m n . KnownNat m => Index n -> Index m
+resize# (I i) = fromInteger_INLINE (i `mod` (2 ^ natToInteger @(CLogWZ 2 m 0)))
 {-# OPAQUE resize# #-}
 {-# ANN resize# hasBlackBox #-}
 

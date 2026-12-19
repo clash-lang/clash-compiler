@@ -18,6 +18,7 @@ module Clash.GHC.Evaluator.Primitives.Clash.Sized.Internal.Index
   ) where
 
 import           Control.Monad.Trans.Except (runExcept)
+import           Data.Maybe          (fromMaybe)
 import           Data.Text           (Text)
 import           Data.Text.Extra     (showt)
 
@@ -25,7 +26,7 @@ import           Clash.Core.Evaluator.Types
 import           Clash.Core.Literal  (Literal (..))
 import Clash.Core.Term (PrimInfo (..))
 import Clash.Core.Util (tyNatSize)
-import Clash.Util (textNameLit)
+import Clash.Util (clogBase, textNameLit)
 
 import qualified Clash.Sized.Internal.Index
 
@@ -199,7 +200,8 @@ primitives =
       PrimStepContext{..}
         | Just (mTy,m) <- extractKnownNat tcm tys
         , [i] <- indexLiterals' args
-        -> reduce (mkIndexLit ty mTy m i)
+        , let width = fromMaybe 0 (clogBase 2 m)
+        -> reduce (mkIndexLit ty mTy m (i `mod` (2 ^ width)))
       _ -> Nothing
 
   ]
