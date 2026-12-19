@@ -41,6 +41,7 @@ import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad.Extra (orM)
 import qualified Control.Monad.Writer as Writer (listen)
+import Data.Bifunctor (first)
 import Data.Coerce (coerce)
 import qualified Data.Either as Either
 import Data.Functor.Const (Const(..))
@@ -81,7 +82,7 @@ import Clash.Core.Type
   , splitTyConAppM, normalizeType, mkPolyFunTy, mkTyConApp)
 import Clash.Core.TysPrim
 import Clash.Core.Util (castEqType, listToLets, mkCast)
-import Clash.Core.Var (Var(..), Id, TyVar, mkTyVar)
+import Clash.Core.Var (Var(..), Id, TyVar, isLocalId, mkTyVar)
 import Clash.Core.VarEnv
   ( InScopeSet, extendInScopeSet, extendInScopeSetList
   , lookupVarEnv, mkInScopeSet, mkVarSet, unionInScope, elemVarSet)
@@ -613,7 +614,9 @@ specialize' (TransformContext is0 _) e (Var f, args, ticks) specArgIn = do
                     else return (varName f, inl, specArg)
                 _ -> return (varName f, inl, specArg)
               -- Create specialized functions
-              let newBody = mkAbstraction (mkApps bodyTm (argVars ++ [specArg'])) (boundArgs ++ specBndrs)
+              let (specArg1, specBndrs1) =
+                    keepParameterName (drop argLen existingNames) specArg' specBndrs
+                  newBody = mkAbstraction (mkApps bodyTm (argVars ++ [specArg1])) (boundArgs ++ specBndrs1)
               newf <- mkFunction newName sp inl' newBody
               recordBinderOrigin newf f
               -- Remember specialization
@@ -639,6 +642,29 @@ specialize' (TransformContext is0 _) e (Var f, args, ticks) specArgIn = do
 
     stripMods :: Text.Text -> Text.Text
     stripMods = Text.takeWhileEnd (/= '.')
+
+    -- A parameter that is specialized on a cast of a variable is still a
+    -- parameter of the new function. Give it the name it has in the old
+    -- function, instead of the name of the variable at the call site.
+    keepParameterName
+      :: [Name a]
+      -- ^ Names of the parameters of the old function, starting at the one
+      -- that is specialized
+      -> Either Term Type
+      -> [Either Id TyVar]
+      -> (Either Term Type, [Either Id TyVar])
+    keepParameterName (parameter:_) (Left arg) bndrs
+      | (Cast arg1 ty1 ty2, ticks1) <- collectTicks arg
+      , (Var x, ticks2) <- collectTicks arg1
+      , isLocalId x
+      = let
+          x1 = x {varName = (varName x) { nameOcc = nameOcc parameter
+                                         , nameSort = nameSort parameter }}
+          rename v = if v == x then x1 else v
+        in
+          ( Left (mkTicks (Cast (mkTicks (Var x1) ticks2) ty1 ty2) ticks1)
+          , map (first rename) bndrs )
+    keepParameterName _ arg bndrs = (arg, bndrs)
 
     collectBndrsMinusApps :: Term -> [Name a]
     collectBndrsMinusApps = reverse . go []
