@@ -453,7 +453,7 @@ inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = 
             , occ < 2
             -> True
             | otherwise
-            -> primName pInfo `elem` ["Clash.Explicit.SimIO.bindSimIO#"]
+            -> primName pInfo == Text.showt 'SimIO.bindSimIO#
           -- Projections out of a variable are work-free, so duplicating them
           -- is fine. Other subjects might do work, e.g. instantiate a
           -- component, so only inline those if they are used once.
@@ -480,7 +480,7 @@ inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = 
             , occ < 2
             -> True
             | otherwise
-            -> primName pInfo `elem` ["Clash.Explicit.SimIO.bindSimIO#"]
+            -> primName pInfo == Text.showt 'SimIO.bindSimIO#
           Case _ _ [(DataPat dcE _ _,_)]
             -> let nm = (nameOcc (dcName dcE))
                in -- Inlines WW projection that exposes internals of the BitVector types

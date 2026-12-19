@@ -41,6 +41,8 @@ module Clash.Explicit.SimIO
   , seek
   , rewind
   , tell
+  -- * Internal
+  , bindSimIO#
   )
 where
 

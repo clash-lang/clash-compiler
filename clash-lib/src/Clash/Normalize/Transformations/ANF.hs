@@ -35,7 +35,7 @@ import qualified Data.Text.Extra as Text (showt)
 import GHC.Exts (State#)
 import GHC.Stack (HasCallStack)
 
-import Clash.Explicit.SimIO (SimIO)
+import Clash.Explicit.SimIO (SimIO, bindSimIO#)
 import Clash.Signal.Internal (Signal(..))
 
 import Clash.Core.DataCon (DataCon(..))
@@ -295,7 +295,7 @@ collectANF ctx e@(App appf arg)
         return (App appf body)
       _ -> return e
  where
-  isSimBind (Prim p) = primName p == "Clash.Explicit.SimIO.bindSimIO#"
+  isSimBind (Prim p) = primName p == Text.showt 'bindSimIO#
   isSimBind _ = False
 
 collectANF _ (Letrec binds body) = do
