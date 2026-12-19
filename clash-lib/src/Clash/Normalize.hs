@@ -361,12 +361,17 @@ nameArgsAfterParams bndrs toInline tm
     (Var f, args) | Just params <- lookupVarEnv f userParams ->
       Just
         [ (y, p)
-        | (Var y, p) <- zip (lefts args) params
+        | (argVar -> Just y, p) <- zip (lefts args) params
         , isLocalId y
         , nameSort (varName y) == System
         , nameSort (varName p) == User
         ]
     _ -> Nothing
+
+  -- A variable that is cast is still passed to the parameter
+  argVar (Var y) = Just y
+  argVar (Cast e _ _) = argVar e
+  argVar _ = Nothing
 
   rename y p =
     y {varName = (varName y) {nameOcc = nameOcc (varName p), nameSort = User}}

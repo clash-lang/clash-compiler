@@ -42,7 +42,8 @@ import Clash.Rewrite.StrategyDSL
 import Clash.Rewrite.Types
   (TransformContext(..), bindings, curFun, tcCache, workFreeBinders)
 import Clash.Rewrite.Util
-  (changed, isUntranslatableType, mkArgName, mkDerivedName, mkTmBinderFor)
+  ( changed, isRepresentationPreservingCast, isUntranslatableType, mkArgName
+  , mkDerivedName, mkTmBinderFor)
 import Clash.Rewrite.WorkFree (isWorkFree)
 import Clash.Util (ClashException(..), curLoc)
 
@@ -80,12 +81,13 @@ argCastSpecWorker ctx@(TransformContext is0 _) node f (collectTicks -> (Cast e' 
  , (Var g, gArgs) <- collectArgs f
  , isGlobalId g = do
   tcm <- Lens.view tcCache
-  -- A cast that is refl under the cast-equality oracle is not worth
-  -- specializing on: 'elimCastCast' simply drops it. Specializing on it
-  -- instead pollutes the specialization cache with (cast-decorated) variants
-  -- of otherwise identical arguments, which can hit the specialization limit
-  -- on dictionary-heavy code.
-  if castEqType tcm t1 t2 then return node else do
+  -- A cast is left alone when 'elimCastCast' drops it or when netlist
+  -- generation ignores it. Specializing on it would create a copy of the
+  -- function for every combination of casts on its arguments.
+  leave <- if castEqType tcm t1 t2
+             then pure True
+             else isRepresentationPreservingCast t1 t2
+  if leave then return node else do
   bndrs <- Lens.use bindings
   isWorkFree workFreeBinders bndrs e' >>= \case
     True -> specialize ctx node
@@ -212,6 +214,10 @@ splitCastWorkWorker ctx@(TransformContext is0 _) node bind body = do
     Cast (Var {}) _ _  -> return [x]  -- already work-free
     Cast (Cast {}) _ _ -> return [x]  -- casts will be eliminated
     Cast e0 ty1 ty2 -> do
+      -- Netlist generation ignores a cast between types with the same
+      -- representation, so the cast can stay where it is.
+      noop <- isRepresentationPreservingCast ty1 ty2
+      if noop then return [x] else do
       tcm <- Lens.view tcCache
       nm' <- mkTmBinderFor isN tcm (mkDerivedName ctx (nameOcc $ varName nm)) e0
       changed [(nm',e0)

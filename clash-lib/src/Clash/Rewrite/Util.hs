@@ -81,7 +81,8 @@ import           Clash.Driver.Types
   (TransformationInfo(..), DebugOpts(..), BindingMap, Binding(..), IsPrim(..),
   ClashEnv(..), ClashOpts(..), hasDebugInfo, isDebugging)
 import           Clash.Netlist.Types         (HWMap)
-import           Clash.Netlist.Util          (representableTypeState)
+import           Clash.Netlist.Util
+  (coreTypeToHWType, representableTypeState, stripFiltered)
 import           Clash.Pretty                (clashPretty, showDoc)
 import           Clash.Rewrite.Types
 import           Clash.Rewrite.WorkFree
@@ -833,6 +834,22 @@ isUntranslatableType stringRepresentable ty = do
   reprs <- Lens.view customReprs
   tcm <- Lens.view tcCache
   not <$> runWithHWTypeCache (representableTypeState tt reprs stringRepresentable tcm ty)
+
+-- | Do the two types of a cast have the same representation in HDL? Netlist
+-- generation ignores such a cast, so it doesn't have to be eliminated.
+isRepresentationPreservingCast
+  :: Type
+  -> Type
+  -> RewriteMonad extra Bool
+isRepresentationPreservingCast ty1 ty2 = do
+  tt <- Lens.view typeTranslator
+  reprs <- Lens.view customReprs
+  tcm <- Lens.view tcCache
+  hwTy1 <- runWithHWTypeCache (coreTypeToHWType tt reprs tcm ty1)
+  hwTy2 <- runWithHWTypeCache (coreTypeToHWType tt reprs tcm ty2)
+  pure $ case (hwTy1, hwTy2) of
+    (Right a, Right b) -> stripFiltered a == stripFiltered b
+    _ -> False
 
 normalizeTermTypes :: TyConMap -> Term -> Term
 normalizeTermTypes tcm e = case e of
