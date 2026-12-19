@@ -20,6 +20,7 @@ module Clash.Normalize.Transformations.Cast
 import Control.Exception (throw)
 import qualified Control.Lens as Lens
 import Control.Monad.Writer (listen)
+import Data.Either (lefts)
 import qualified Data.Monoid as Monoid (Any(..))
 import GHC.Stack (HasCallStack)
 
@@ -41,7 +42,7 @@ import Clash.Rewrite.StrategyDSL
 import Clash.Rewrite.Types
   (TransformContext(..), bindings, curFun, tcCache, workFreeBinders)
 import Clash.Rewrite.Util
-  (changed, isUntranslatableType, mkDerivedName, mkTmBinderFor)
+  (changed, isUntranslatableType, mkArgName, mkDerivedName, mkTmBinderFor)
 import Clash.Rewrite.WorkFree (isWorkFree)
 import Clash.Util (ClashException(..), curLoc)
 
@@ -76,7 +77,7 @@ argCastSpecWorker ctx@(TransformContext is0 _) node f (collectTicks -> (Cast e' 
  -- introduction of a specialized version of 'f'.
  | not (isCast e')
  -- We can only push casts into global binders
- , (Var g, _) <- collectArgs f
+ , (Var g, gArgs) <- collectArgs f
  , isGlobalId g = do
   tcm <- Lens.view tcCache
   -- A cast that is refl under the cast-equality oracle is not worth
@@ -99,7 +100,8 @@ argCastSpecWorker ctx@(TransformContext is0 _) node f (collectTicks -> (Cast e' 
         -- work-free cast of a variable reference. A later pass then
         -- specializes on @f (cast x)@ while the work is shared through the
         -- let-binding.
-        x <- mkTmBinderFor is0 tcm (mkDerivedName ctx "argCastSpec") e'
+        xName <- mkArgName ctx (Var g) (length (lefts gArgs))
+        x <- mkTmBinderFor is0 tcm xName e'
         changed (Let (NonRec x (mkTicks e' ticks)) (App f (Cast (Var x) t1 t2)))
 argCastSpecWorker _ctx node _function _argument = return node
 {-# SCC argCastSpecWorker #-}
