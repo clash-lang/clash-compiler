@@ -82,7 +82,7 @@ import Clash.Core.Term
   ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..)
   , bindToList, collectArgs, collectArgsTicks, collectTicks, mkAbstraction
   , mkApps , mkTicks, stripTicks)
-import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
+import Clash.Core.TermInfo (isLocalVar, isLocalVarCast, termSizeSmallerThan)
 import Clash.Core.TyCon (AlgTyConRhs(..), TyCon(..), TyConMap)
 import Clash.Core.Type
   (Type, TypeView(..), isClassTy, isPolyFunCoreTy, mkFunTy, normalizeType, splitFunTy
@@ -192,6 +192,10 @@ bindConstantVarWorker ctx node bind body
         , v `elemVarSet` enclosingLetBound
         -> return False
         | otherwise -> return (i `notElemFreeVars` e)
+      -- A cast of a local variable is an alias too. Don't inline it into the
+      -- body of the let-expression: 'topLet' would bind it again.
+      _ | isLocalVarCast e
+        -> return (i `notElemFreeVars` e && stripTicks body /= Var i)
       _    -> do
         (fn,_) <- Lens.use curFun
         -- Don't inline globally recursive calls, it prevents the

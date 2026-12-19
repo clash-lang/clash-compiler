@@ -130,6 +130,13 @@ isLocalVar :: Term -> Bool
 isLocalVar (Var v) = isLocalId v
 isLocalVar _ = False
 
+-- | Is a term a local variable, when looking through casts and ticks? Such a
+-- term is as work-free as the variable itself.
+isLocalVarCast :: Term -> Bool
+isLocalVarCast (Cast e _ _) = isLocalVarCast e
+isLocalVarCast (Tick _ e) = isLocalVarCast e
+isLocalVarCast e = isLocalVar e
+
 -- | Is a term a datatype constructor?
 isCon :: Term -> Bool
 isCon (Data {}) = True

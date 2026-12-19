@@ -48,7 +48,7 @@ import Clash.Core.Subst (deshadowLetExpr, freshenTm)
 import Clash.Core.Term
   ( Alt, CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
   , collectArgs, collectTicks, mkTicks, partitionTicks, stripTicks)
-import Clash.Core.TermInfo (isCon, isLocalVar, isPrim, isVar)
+import Clash.Core.TermInfo (isCon, isLocalVarCast, isPrim, isVar)
 import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Type (Type, TypeView(..), coreView, repView, tyView)
 import Clash.Core.Util (mkSelectorCase)
@@ -266,20 +266,11 @@ isStateTokenTy tcm ty = case tyView (coreView tcm ty) of
 -- 1. Arguments with an untranslatable type: untranslatable expressions
 --    should be propagated down as far as possible
 --
--- 2. Local variables or constants: they don't add any work, so no reason
---    to let-bind to enable sharing
+-- 2. Local variables, casts of local variables, or constants: they don't add
+--    any work, so no reason to let-bind to enable sharing
 --
 -- 3. IO actions, the translation of IO actions to sequential HDL constructs
 --    depends on IO actions to be propagated down as far as possible.
--- | Like 'isLocalVar', but looks through casts (and ticks): a cast of a
--- local variable introduces no work and must not be let-bound by ANF. In
--- particular, inside the lambda argument of a higher-order primitive,
--- let-binding it would float the lambda-bound variable out of the lambda.
-isLocalVarCast :: Term -> Bool
-isLocalVarCast (Cast e _ _) = isLocalVarCast e
-isLocalVarCast (Tick _ e) = isLocalVarCast e
-isLocalVarCast e = isLocalVar e
-
 collectANF :: HasCallStack => NormRewriteW
 collectANF ctx e@(App appf arg)
   | (conVarPrim, args) <- collectArgs e
