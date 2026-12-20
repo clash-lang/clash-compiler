@@ -130,6 +130,20 @@ tests = testGroup "Clash.Tests.Core.Cast"
                    , Just (mkFunTy intPrimTy bTy, mkFunTy intPrimTy intPrimTy)
                    , [])
 
+    , testCase "tpush does not capture free variables of the type argument" $
+        -- The type argument is a free variable with the same unique as the
+        -- binder of the inner forall: that binder must be renamed, without
+        -- capturing the free variable of the body.
+        let xTv = mkTyVar liftedTypeKind (mkUnsafeSystemName "x" 200)
+            yTv = mkTyVar liftedTypeKind (mkUnsafeSystemName "y" 201)
+            body tv = ForAllTy xTv (mkFunTy (VarTy aTv) (mkFunTy (VarTy xTv) (VarTy tv)))
+        in case squash [ CastCtx (ForAllTy aTv (body yTv)) (ForAllTy aTv (body cTv))
+                       , TypeArg (VarTy xTv) ] of
+             Just (_, Just (ForAllTy xTv1 fromTy, _), _) ->
+               do assertBool "bound variable renamed" (xTv1 /= xTv && xTv1 /= yTv)
+                  fromTy @?= mkFunTy (VarTy xTv) (mkFunTy (VarTy xTv1) (VarTy yTv))
+             other -> assertFailure ("unexpected: " <> show other)
+
     , testCase "tpush to refl disappears" $
         squash [ CastCtx (ForAllTy aTv aTy) (ForAllTy cTv cTy)
                , TypeArg intPrimTy ]

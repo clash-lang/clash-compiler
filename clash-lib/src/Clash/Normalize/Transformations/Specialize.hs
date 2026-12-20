@@ -79,10 +79,10 @@ import Clash.Core.Term
 import Clash.Core.TermInfo (isLocalVar, isVar, isPolyFun)
 import Clash.Core.TyCon (TyConMap, tyConDataCons)
 import Clash.Core.Type
-  (LitTy(NumTy), Type(ForAllTy,LitTy,VarTy), applyFunTy, coreView, splitFunTy
+  (LitTy(NumTy), Type(LitTy,VarTy), applyFunTy, splitFunTy
   , splitTyConAppM, normalizeType, mkPolyFunTy, mkTyConApp)
 import Clash.Core.TysPrim
-import Clash.Core.Util (castEqType, listToLets, mkCast)
+import Clash.Core.Util (castEqType, listToLets, mkCast, pushCastArg)
 import Clash.Core.Var (Var(..), Id, TyVar, isLocalId, mkTyVar)
 import Clash.Core.VarEnv
   ( InScopeSet, extendInScopeSet, extendInScopeSetList
@@ -296,42 +296,25 @@ appPropWorker ctx@(TransformContext is _) node = case node of
       else
         return (mkApps (mkTicks (Cast (mkTicks (Cast e fromI toI) ticksI) from to) ticks) args)
 
-  -- Push rule: move a cast between function types past a term argument
-  --
-  --   (e ▷ (a → b) ~ (a' → b')) x  ⇒  (e (x ▷ a' ~ a)) ▷ b ~ b'
-  goCast is0 (Cast e from to) (Left arg:args) ticks = do
+  -- Push and TPush rules: move a cast between function or forall types past
+  -- an argument, see 'pushCastArg'
+  goCast is0 (Cast e from to) (arg:args) ticks = do
     tcm <- Lens.view tcCache
-    case (splitFunTy tcm from, splitFunTy tcm to) of
-      (Just (argFrom, resFrom), Just (argTo, resTo)) -> do
+    case pushCastArg tcm from to arg of
+      Just (arg1, from1, to1) -> do
         setChanged
-        go is0
-           (mkCast tcm (App e (mkCast tcm arg argTo argFrom)) resFrom resTo)
-           args
-           ticks
+        go is0 (mkCast tcm (mkApps e [arg1]) from1 to1) args ticks
       -- The body of a binder whose result is a newtype of a function type is
       -- eta-expanded through the newtype. Where such a body is inlined, a
       -- lambda ends up under the cast that unwraps the newtype.
-      (Nothing, Just _) | (Lam {}, _) <- collectTicks e -> do
+      Nothing
+        | Left _ <- arg
+        , Nothing <- splitFunTy tcm from
+        , Just _ <- splitFunTy tcm to
+        , (Lam {}, _) <- collectTicks e -> do
         setChanged
-        go is0 (mkCast tcm e (inferCoreTypeOf tcm e) to) (Left arg:args) ticks
-      _ -> return (mkApps (mkTicks (Cast e from to) ticks) (Left arg:args))
-
-  -- TPush rule: move a cast between forall-types past a type argument
-  --
-  --   (e ▷ (∀tv.σ) ~ (∀tv'.σ')) @t  ⇒  (e @t) ▷ σ[tv:=t] ~ σ'[tv':=t]
-  goCast is0 (Cast e from to) (Right ty:args) ticks = do
-    tcm <- Lens.view tcCache
-    case (coreView tcm from, coreView tcm to) of
-      (ForAllTy fromTv fromBody, ForAllTy toTv toBody)
-        | coreTypeOf fromTv == coreTypeOf toTv -> do
-        setChanged
-        go is0
-           (mkCast tcm (TyApp e ty)
-                   (substTyWith [fromTv] [ty] fromBody)
-                   (substTyWith [toTv] [ty] toBody))
-           args
-           ticks
-      _ -> return (mkApps (mkTicks (Cast e from to) ticks) (Right ty:args))
+        go is0 (mkCast tcm e (inferCoreTypeOf tcm e) to) (arg:args) ticks
+      Nothing -> return (mkApps (mkTicks (Cast e from to) ticks) (arg:args))
 
   goCast _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
 

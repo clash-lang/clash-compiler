@@ -244,29 +244,42 @@ squashArgs tcm = go [] [] Nothing
     | otherwise
     = Nothing
 
-  -- Push
-  go acc ticks (Just (from0, to0)) (TermArg x : rest)
-    | Just (argFrom, resFrom) <- splitFunTy tcm from0
-    , Just (argTo, resTo) <- splitFunTy tcm to0
-    = go (Left (mkCast tcm x argTo argFrom):acc) ticks
-         (mkCastCtx resFrom resTo) rest
-    | otherwise
-    = Nothing
+  -- Push and TPush
+  go acc ticks (Just (from0, to0)) (TermArg x : rest) =
+    push acc ticks from0 to0 (Left x) rest
+  go acc ticks (Just (from0, to0)) (TypeArg t : rest) =
+    push acc ticks from0 to0 (Right t) rest
 
-  -- TPush
-  go acc ticks (Just (from0, to0)) (TypeArg t : rest)
-    | ForAllTy fromTv fromBody <- coreView tcm from0
-    , ForAllTy toTv toBody <- coreView tcm to0
-    , varType fromTv == varType toTv
-    = let fromBody1 = substTyWith [fromTv] [t] fromBody
-          toBody1 = substTyWith [toTv] [t] toBody
-      in  go (Right t:acc) ticks (mkCastCtx fromBody1 toBody1) rest
-    | otherwise
-    = Nothing
+  push acc ticks from to arg rest = do
+    (arg1, from1, to1) <- pushCastArg tcm from to arg
+    go (arg1:acc) ticks (mkCastCtx from1 to1) rest
 
   mkCastCtx from to
     | castEqType tcm from to = Nothing
     | otherwise = Just (from, to)
+
+-- | Move a cast past one argument of the term it casts: the /Push/ rule for a
+-- term argument, the /TPush/ rule for a type argument (see 'squashArgs').
+-- Yields the argument, cast if needed, and the cast that remains on the
+-- result. Returns 'Nothing' when the cast does not decompose.
+pushCastArg
+  :: TyConMap
+  -> Type
+  -> Type
+  -> Either Term Type
+  -> Maybe (Either Term Type, Type, Type)
+pushCastArg tcm from to (Left x)
+  | Just (argFrom, resFrom) <- splitFunTy tcm from
+  , Just (argTo, resTo) <- splitFunTy tcm to
+  = Just (Left (mkCast tcm x argTo argFrom), resFrom, resTo)
+pushCastArg tcm from to (Right t)
+  | ForAllTy fromTv fromBody <- coreView tcm from
+  , ForAllTy toTv toBody <- coreView tcm to
+  , varType fromTv == varType toTv
+  -- 'piResultTy' puts the free variables of the type in scope, so binders
+  -- in the bodies are not captured
+  = Just (Right t, piResultTy tcm (ForAllTy fromTv fromBody) t, piResultTy tcm (ForAllTy toTv toBody) t)
+pushCastArg _ _ _ _ = Nothing
 
 -- | 'collectAppArgs' followed by 'squashArgs'. Yields the applied function,
 -- its arguments, at most one outermost cast, and the collected ticks.

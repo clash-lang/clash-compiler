@@ -353,11 +353,8 @@ apply tcm pVal@(PrimVal (PrimInfo{primType}) tys vs) x m
 --
 --   (f ▷ (a → b) ~ (a' → b')) x  ⇒  (f (x ▷ a' ~ a)) ▷ b ~ b'
 apply tcm (CastValue f from to) x m
-  | Just (argFrom, resFrom) <- splitFunTy tcm from
-  , Just (argTo, resTo) <- splitFunTy tcm to
-  = setTerm
-      (Cast (App (valToTerm f) (mkCast tcm (Var x) argTo argFrom)) resFrom resTo)
-      m
+  | Just (Left x1, resFrom, resTo) <- pushCastArg tcm from to (Left (Var x))
+  = setTerm (Cast (App (valToTerm f) x1) resFrom resTo) m
 
 apply _ v _ m = error $ "Evaluator.apply: Not a lambda: " ++ show v ++ "\n" ++ show m
 
@@ -400,14 +397,8 @@ instantiate tcm pVal@(PrimVal (PrimInfo{primType}) tys es) ty m
 --
 --   (f ▷ (∀tv.σ) ~ (∀tv'.σ')) @t  ⇒  (f @t) ▷ σ[tv:=t] ~ σ'[tv':=t]
 instantiate tcm (CastValue f from to) ty m
-  | ForAllTy fromTv fromBody <- coreView tcm from
-  , ForAllTy toTv toBody <- coreView tcm to
-  , varType fromTv == varType toTv
-  = setTerm
-      (mkCast tcm (TyApp (valToTerm f) ty)
-              (substTyWith [fromTv] [ty] fromBody)
-              (substTyWith [toTv] [ty] toBody))
-      m
+  | Just (_, from1, to1) <- pushCastArg tcm from to (Right ty)
+  = setTerm (mkCast tcm (TyApp (valToTerm f) ty) from1 to1) m
 
 instantiate _ p _ _ = error $ "Evaluator.instantiate: Not a tylambda: " ++ show p
 
