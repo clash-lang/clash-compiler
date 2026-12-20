@@ -485,12 +485,15 @@ genDescend con go (isE, cE) nodeE fieldEs continue = case (con, fieldEs) of
   leaf = continue fieldEs nodeE
   continueWith fieldEs' rebuiltE = noBindS (continue fieldEs' rebuiltE)
 
--- | What a traversal does at one node: given the recursion function, the
+-- | What a traversal does at one node: given the matched constructor, the
+-- context's InScopeSet and CoreContext stack, the recursion function, the
 -- node program for the matched constructor ('Nothing' when the program is the
 -- identity there), the context, the node, its fields, and a descent builder,
 -- produce the body of @go@'s clause for that constructor.
 type NodeArm
-  =  Q Exp                                  -- ^ the traversal's @go@
+  =  Constructor
+  -> (Q Exp, Q Exp)                         -- ^ the context's InScopeSet and CoreContext stack
+  -> Q Exp                                  -- ^ the traversal's @go@
   -> Maybe (Q Exp -> Q Exp -> [Q Exp] -> Q Exp)
   -> Q Exp                                  -- ^ ctx
   -> Q Exp                                  -- ^ the node
@@ -506,7 +509,8 @@ type NodeArm
 -- * 'TopDown': @'Comb.topdownR' r = 'Comb.repeatR' r '>->' 'Comb.allR' …@. On
 --   change, re-enter @go@ at this node (which also re-matches the
 --   constructor); otherwise descend. See Note [topdown repeatR] in
---   "Clash.Rewrite.Combinators".
+--   "Clash.Rewrite.Combinators". A @let@ descends through
+--   'genTopDownLetDescend'.
 -- * 'BottomUp': descend first, run the program once on the rebuilt node,
 --   whose constructor is already known, so no re-match.
 -- * 'TopDownSuc': run the program once; when it fired, stop, neither
@@ -516,27 +520,29 @@ type NodeArm
 -- * 'TopDownFix': see 'genTopDownFix'.
 genTraversal :: Strat -> Q Exp
 genTraversal strat = case strat of
-  TopDown step -> fused step $ \goE known ctxE tmE fieldEs descend ->
+  TopDown step -> fused step $ \con isC goE known ctxE tmE fieldEs descend ->
     case known of
       Nothing -> descend rebuildOnly
       Just ka ->
         withListen (ka ctxE tmE fieldEs) $ \tE changedE ->
-          condE changedE [| $goE $ctxE $tE |] (descend rebuildOnly)
+          condE changedE [| $goE $ctxE $tE |] $ case (con, fieldEs) of
+            (CLet, [bnd, body]) -> genTopDownLetDescend goE ka isC ctxE bnd body
+            _ -> descend rebuildOnly
 
-  TopDownSuc step -> fused step $ \_goE known ctxE tmE fieldEs descend ->
+  TopDownSuc step -> fused step $ \_con _isC _goE known ctxE tmE fieldEs descend ->
     case known of
       Nothing -> descend rebuildOnly
       Just ka ->
         withListen (ka ctxE tmE fieldEs) $ \tE changedE ->
           condE changedE [| pure $tE |] (descend rebuildOnly)
 
-  BottomUp step -> fused step $ \_goE known ctxE _tmE _fieldEs descend ->
+  BottomUp step -> fused step $ \_con _isC _goE known ctxE _tmE _fieldEs descend ->
     descend $ \fieldEs' rebuiltE ->
       case known of
         Nothing -> [| pure $rebuiltE |]
         Just ka -> bindTo "tm'" rebuiltE $ \tmE' -> ka ctxE tmE' fieldEs'
 
-  InnerMost step -> fused step $ \goE known ctxE _tmE _fieldEs descend ->
+  InnerMost step -> fused step $ \_con _isC goE known ctxE _tmE _fieldEs descend ->
     descend $ \fieldEs' rebuiltE ->
       case known of
         Nothing -> [| pure $rebuiltE |]
@@ -569,12 +575,52 @@ genTraversal strat = case strat of
     fieldNames <- constructorFieldNames con
     let fieldEs = map varE fieldNames
         descend = genDescend con goE (varE is, varE c) (varE tm) fieldEs
-    body <- mkArm goE (cs.known con) (varE ctx) (varE tm) fieldEs descend
+    body <- mkArm con (varE is, varE c) goE (cs.known con) (varE ctx) (varE tm) fieldEs descend
     pats <- sequence
       [ asP ctx (conP 'TransformContext [varP is, varP c])
       , asP tm (conP (constructorName con) (map varP fieldNames))
       ]
     pure (Clause pats (NormalB body) [])
+
+-- | The descent of 'TopDown' into a @let@ whose node program is known: rewrite
+-- the bindings, and when they changed run the program at the @let@ again
+-- before descending into the body. See Note [topdown let retry] in
+-- "Clash.Rewrite.Combinators".
+genTopDownLetDescend
+  :: Q Exp                                     -- ^ the traversal's @go@
+  -> (Q Exp -> Q Exp -> [Q Exp] -> Q Exp)      -- ^ the node program at a @let@
+  -> (Q Exp, Q Exp)                            -- ^ the context's InScopeSet and CoreContext stack
+  -> Q Exp                                     -- ^ ctx
+  -> Q Exp                                     -- ^ the bindings
+  -> Q Exp                                     -- ^ the body
+  -> Q Exp
+genTopDownLetDescend goE ka (isE, cE) ctxE bndE bodyE = do
+  bs <- newName "bs"
+  bndrs <- newName "bndrs"
+  is' <- newName "is'"
+  let descendBody bsE' bodyBsE =
+        [| fmap (Let (Rec $bsE'))
+             ($goE (TransformContext $(varE is') (LetBody $bodyBsE : $cE)) $bodyE) |]
+  doE
+    [ letS
+        [ valD (varP bs) (normalB [| bindToList $bndE |]) []
+        , valD (varP bndrs) (normalB [| map fst $(varE bs) |]) []
+        , valD (varP is') (normalB [| extendInScopeSetList $isE $(varE bndrs) |]) []
+        ]
+    , noBindS $ withListen
+        [| traverse
+             (\(b, rhs) ->
+                fmap ((,) b)
+                  ($goE (TransformContext $(varE is')
+                          (LetBinding b $(varE bndrs) : $cE))
+                       rhs))
+             $(varE bs) |] $ \bsE' bindsChangedE ->
+        condE bindsChangedE
+          (bindTo "tm'" [| Let (Rec $bsE') $bodyE |] $ \tmE' ->
+             withListen (ka ctxE tmE' [[| Rec $bsE' |], bodyE]) $ \tE changedE ->
+               condE changedE [| $goE $ctxE $tE |] (descendBody bsE' bsE'))
+          (descendBody bsE' (varE bs))
+    ]
 
 -- | 'Comb.topdownFixR' with the node program as @r@: a local @settle@
 -- (@'Comb.repeatR' r@) plus the tryParent\/childChanged\/parentChanged loop
