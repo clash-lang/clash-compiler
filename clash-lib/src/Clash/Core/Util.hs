@@ -772,14 +772,14 @@ shouldSplit
 shouldSplit tcm (tyView ->  TyConApp (nameOcc -> "Clash.Explicit.SimIO.SimIO") [tyArg]) =
   -- We also look through `SimIO` to find things like Files
   shouldSplit tcm tyArg
-shouldSplit tcm ty = shouldSplit0 UniqMap.empty tcm (tyView (repView tcm ty))
+shouldSplit tcm ty = shouldSplit0 [] tcm (tyView (repView tcm ty))
 
 -- | Worker of 'shouldSplit', works on 'TypeView' instead of 'Type'
 --
--- The first argument tracks the type constructors we have already seen, so
--- we don't loop on recursive (newtype) definitions.
+-- The first argument tracks the types on the path from the root, so we don't
+-- loop on recursive definitions.
 shouldSplit0
-  :: UniqMap.UniqMap ()
+  :: [Type]
   -> TyConMap
   -> TypeView
   -> Maybe ([Term] -> Term, Projections, [Type])
@@ -788,7 +788,7 @@ shouldSplit0 seen tcm (TyConApp tcNm tyArgs)
   -- element type must be split the argument should be unbundled instead.
   | nameOcc tcNm == "Clash.Signal.Internal.Signal"
   = Nothing
-  | tcNm `UniqMap.notElem` seen
+  | notSeen
   , Just tc <- UniqMap.lookup tcNm tcm
   , [dc] <- tyConDataCons tc
   , let dcArgs = substArgTys dc tyArgs
@@ -805,7 +805,7 @@ shouldSplit0 seen tcm (TyConApp tcNm tyArgs)
     else
       Nothing
   | "Clash.Sized.Vector.Vec" <- nameOcc tcNm
-  , tcNm `UniqMap.notElem` seen
+  , notSeen
   , [nTy,argTy] <- tyArgs
   , Right n <- runExcept (tyNatSize tcm nTy)
   , n > 1
@@ -818,7 +818,9 @@ shouldSplit0 seen tcm (TyConApp tcNm tyArgs)
     else
       Nothing
  where
-  seen1 = UniqMap.insert tcNm () seen
+  self = mkTyConApp tcNm tyArgs
+  notSeen = not (any (aeqType self) seen)
+  seen1 = self : seen
 
   -- Project the n'th value out of a vector
   --
