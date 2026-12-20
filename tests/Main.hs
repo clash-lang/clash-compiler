@@ -509,6 +509,8 @@ runClashTest t3105Env = defaultMain
         ]
       , clashTestGroup "Basic"
         [ runTest "AES" def{hdlSim=[]}
+        , runTest "CoerceNewtypes" def
+        , runTest "NewtypeFunctionInlined" def{hdlSim=[]}
         , runTest "BangData" def{hdlSim=[]}
         , runTest "CaseOfErr" def{hdlTargets=[VHDL],hdlSim=[]}
         , runTest "Trace" def{hdlSim=[]}
@@ -714,6 +716,7 @@ runClashTest t3105Env = defaultMain
         ]
       , clashTestGroup "Evaluator"
         [ runTest "EmptyCaseFreeTyVars" def{hdlTargets=[Verilog], hdlSim=[]}
+        , runTest "NewtypeConstant" def
         , runTest "FreeVarHeapBinding" def{hdlTargets=[Verilog], hdlSim=[]}
         , runTest "SplitAtFoldFreeTyVars" def{hdlTargets=[Verilog], hdlSim=[]}
         ]
@@ -734,6 +737,7 @@ runClashTest t3105Env = defaultMain
         ]
       , clashTestGroup "GADTs"
         [ runTest "Constrained" def
+        , runTest "CoerceExistential" def
         , runTest "Head" def
         , runTest "HeadM" def
         , runTest "MonomorphicTopEntity" def
@@ -746,6 +750,7 @@ runClashTest t3105Env = defaultMain
         ]
       , clashTestGroup "HOPrim"
         [ runTest "HOIdx" def
+        , runTest "NewtypeFunctionArgument" def{hdlSim=[]}
         , runTest "HOImap" def
         , runTest "Map" def
         , runTest "Map2" def
@@ -756,6 +761,7 @@ runClashTest t3105Env = defaultMain
       , clashTestGroup "Issues" $
         [ runTest "T359" def{hdlSim=[]}
         , clashLibTest "T508" def
+        , runTest "T760" def
         -- Regression tests for the keep-all-casts reimplementation of PR #1064:
         , runTest "T1064A" def{hdlSim=[]}
         , outputTest "T1064B" def
@@ -926,6 +932,7 @@ runClashTest t3105Env = defaultMain
         , clashLibTest "NameHint" def{hdlTargets=[VHDL,Verilog]}
         , runTest "DerivedNames" def{hdlSim=[]}
         , outputTest "DerivedNames" def
+        , outputTest "NewtypeNames" def
         , runTest "StructFieldNames" def{hdlTargets=[SystemVerilog], hdlSim=[]}
         , outputTest "StructFieldNames" def{hdlTargets=[SystemVerilog]}
         , runTest "ConstructorComments" def{hdlSim=[]}
@@ -1080,6 +1087,9 @@ runClashTest t3105Env = defaultMain
         , runTest "Compression" def
         , runTest "DelayedReset" def
         , runTest "MappedDelay" def
+        , runTest "NewtypeRegisterInit" def{hdlSim=[]}
+        , runTest "SignalOfFunctions" def
+        , runTest "SignalOfFunctionsNoInline" def{hdlSim=[]}
         , let _opts = def{ -- Vivado segfaults
                            hdlLoad=hdlLoad def \\ [Verilator, Vivado]
                          , hdlSim=hdlSim def \\ [Verilator, Vivado]
@@ -1161,6 +1171,8 @@ runClashTest t3105Env = defaultMain
         ]
       , clashTestGroup "SynthesisAttributes"
         [ outputTest "Annotate" def{hdlTargets=[VHDL]}
+        , runTest "AnnotatedPort" def{hdlSim=[]}
+        , runTest "AnnotatedSignal" def{hdlSim=[]}
         , outputTest "AnnotateReg" def
         , outputTest "InstDeclAnnotations" def
         , outputTest "MultipleAnnotations" def
