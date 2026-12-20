@@ -25,15 +25,18 @@ module Clash.Normalize.Transformations.Reduce
 
 import qualified Control.Lens as Lens
 import Control.Monad.Trans.Except (runExcept)
+import qualified Control.Monad.Writer as Writer
 import qualified Data.Either as Either
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.List.Extra as List
 import qualified Data.Maybe as Maybe
 import Data.Maybe (fromMaybe, listToMaybe)
+import qualified Data.Monoid as Monoid
 import Data.Text (Text)
 import GHC.Stack (HasCallStack)
 
+import Clash.Core.DataCon (DataCon(..))
 import Clash.Core.FreeVars (typeFreeVars)
 import Clash.Core.HasType
 import Clash.Core.Name (nameOcc)
@@ -41,12 +44,13 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst (Subst, extendIdSubst, substTm)
 import Clash.Core.Term
   ( CoreContext(..), LetBinding, PrimInfo(..), Term(..), TickInfo(..)
-  , WorkInfo(..), collectArgs, collectArgsTicks, mkApps, mkTicks, mkTmApps)
+  , WorkInfo(..), bindToList, collectArgs, collectArgsTicks, mkApps, mkTicks
+  , mkTmApps)
 import Clash.Core.TyCon (TyCon(..), TyConMap, tyConDataCons)
 import Clash.Core.Type
   (Type, TypeView(..), mkTyConApp, splitFunForallTy, tyView, coreView, normalizeType)
 import Clash.Core.Util (mkVec, shouldSplit, tyNatSize, mkInternalVar)
-import Clash.Core.VarEnv (extendInScopeSet)
+import Clash.Core.VarEnv (extendInScopeSet, extendInScopeSetList)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Normalize.PrimitiveReductions
 import Clash.Normalize.Transformations.Specialize (zeroWidthTypeElem)
@@ -200,22 +204,97 @@ reducePrimWorker c e _appFunction _appArgument
         _ -> case handlerM of
           Nothing -> return e
           Just handler -> do
-            ultraArg <- Lens.view normalizeUltra
-            handler ReducePrimContext
-              { transformContext = c
-              , originalTerm = e
-              , primInfo = p
-              , primArguments = args
-              , primTicks = ticks
-              , tyConMap = tcm
-              , ultra = ultraArg
-              , termType = eTy
-              , resultType = resTy
-              , resultTypeView = tv
-              }
+            -- See Note [Reduce non-representable vector arguments first]
+            reducedArgs <- reduceNonRepVecArgument c p args
+            case reducedArgs of
+              Just args1 -> return (mkTicks (mkApps (Prim p) args1) ticks)
+              Nothing -> do
+                ultraArg <- Lens.view normalizeUltra
+                handler ReducePrimContext
+                  { transformContext = c
+                  , originalTerm = e
+                  , primInfo = p
+                  , primArguments = args
+                  , primTicks = ticks
+                  , tyConMap = tcm
+                  , ultra = ultraArg
+                  , termType = eTy
+                  , resultType = resTy
+                  , resultTypeView = tv
+                  }
 
 reducePrimWorker _ e _ _ = return e
 {-# SCC reducePrimWorker #-}
+
+{- Note [Reduce non-representable vector arguments first]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Unrolling a primitive one step takes the head and the tail of its vector
+argument. A non-representable vector cannot be let-bound to share it between
+the two (see 'shareVec'). If it is an unreduced primitive application, such as
+the inner @zipWith@ of @f <$> xs <*> ys <*> zs@, each copy is then unrolled on
+its own before 'caseCon' can select from it: @n@ such levels over vectors of
+length @m@ take about @m^n@ unrollings.
+
+We therefore first reduce the primitive applications on the spine of such an
+argument, until it is a chain of 'Cons'. 'extractHeadTail' takes a 'Cons' apart
+without copying it, and 'caseCon' selects from a copied 'Cons' in one step.
+-}
+
+-- | Reduce one primitive application on the spine of a non-representable
+-- vector argument of the given primitive. Returns the new arguments if it did.
+-- See Note [Reduce non-representable vector arguments first].
+reduceNonRepVecArgument
+  :: TransformContext
+  -> PrimInfo
+  -> [Either Term Type]
+  -> NormalizeSession (Maybe [Either Term Type])
+reduceNonRepVecArgument (TransformContext is0 ctx0) p = go 0 0
+ where
+  go :: Int -> Int -> [Either Term Type] -> NormalizeSession (Maybe [Either Term Type])
+  go _ _ [] = return Nothing
+  go nTys nTms (Right ty : rest) = fmap (Right ty :) <$> go (nTys + 1) nTms rest
+  go nTys nTms (Left tm : rest) = do
+    -- The context the traversal gives this argument
+    let ctx1 = AppArg (Just (primName p, nTys, nTms)) : map argContext rest <> ctx0
+    reduced <- reduceSpine (TransformContext is0 ctx1) tm
+    case reduced of
+      Just tm1 -> return (Just (Left tm1 : rest))
+      Nothing -> fmap (Left tm :) <$> go nTys (nTms + 1) rest
+
+  argContext (Left _) = AppFun
+  argContext (Right _) = TyAppC
+
+  reduceSpine :: TransformContext -> Term -> NormalizeSession (Maybe Term)
+  reduceSpine c@(TransformContext is ctx) e = case e of
+    Tick t e1 ->
+      fmap (Tick t) <$> reduceSpine (TransformContext is (TickC t : ctx)) e1
+    Let b body -> do
+      let bs = bindToList b
+          is1 = extendInScopeSetList is (map fst bs)
+      fmap (Let b) <$> reduceSpine (TransformContext is1 (LetBody bs : ctx)) body
+    App f a
+      -- Continue with the tail of a 'Cons'
+      | (Data dc, _) <- collectArgs f
+      , nameOcc (dcName dc) == consName
+      -> fmap (App f) <$> reduceSpine (TransformContext is (AppArg Nothing : ctx)) a
+      | (Prim q, _) <- collectArgs e
+      , HashMap.member (primName q) reducePrimImpls
+      -> do
+        tcm <- Lens.view tcCache
+        let ty = inferCoreTypeOf tcm e
+        case tyView (coreView tcm ty) of
+          TyConApp tcNm _ | nameOcc tcNm == vecTcName -> do
+            nonRep <- isUntranslatableType_not_poly ty
+            if nonRep then do
+              (e1, Monoid.getAny -> hasChanged) <-
+                Writer.listen (reducePrimWorker c e f a)
+              return (if hasChanged then Just e1 else Nothing)
+            else
+              return Nothing
+          _ -> return Nothing
+    _ -> return Nothing
+
+  consName = $(textNameLit 'Clash.Sized.Vector.Cons)
 
 -- | The name of the 'Clash.Sized.Vector.Vec' type constructor.
 vecTcName :: Text

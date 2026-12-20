@@ -1258,6 +1258,11 @@ runClashTest t3105Env = defaultMain
           runTest "IndexInt2" def {hdlSim=hdlSim def \\ [Vivado]}
 
         , outputTest "IndexInt2" def{hdlTargets=[Verilog]}
+        ,
+          -- The limit turns a regression to exponential compile times into a
+          -- quick failure.
+          let _opts = def{clashFlags=["-fclash-debug-transformations-limit=10000"]}
+          in runTest "ApplicativeChain" _opts
         , runTest "Concat" def
         , runTest "DFold" def{hdlTargets = [VHDL, Verilog]}
         ,

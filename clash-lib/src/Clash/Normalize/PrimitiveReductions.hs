@@ -73,7 +73,8 @@ import           Clash.Core.Pretty                (showPpr)
 import           Clash.Core.Subst                 (extendTvSubst, mkSubst, substTy)
 import           Clash.Core.Term
   (Bind (..), IsMultiPrim (..), CoreContext (..), PrimInfo (..), Term (..), WorkInfo (..),
-   Pat (..), collectTermIds, mkApps, PrimUnfolding(..), stripTicks)
+   Pat (..), bindToList, collectArgs, collectTermIds, mkApps, PrimUnfolding(..),
+   stripTicks)
 import           Clash.Core.Type                  (LitTy (..), Type (..),
                                                    TypeView (..), coreView1,
                                                    mkFunTy, mkTyConApp,
@@ -88,7 +89,7 @@ import           Clash.Core.Util
    mkInternalVar, mkUniqInternalId, mkUniqSystemTyVar, mkVec, dataConInstArgTys, primCo)
 import           Clash.Core.Var                   (isLocalId, mkTyVar, mkLocalId)
 import           Clash.Core.VarEnv
-  (InScopeSet, extendInScopeSet, extendInScopeSetList)
+  (InScopeSet, extendInScopeSet, extendInScopeSetList, notElemInScopeSet)
 import qualified Clash.Data.UniqMap as UniqMap
 import qualified Clash.Normalize.Primitives as NP (undefined)
 import           Clash.Sized.RTree                (RTree)
@@ -196,7 +197,9 @@ vecTailTy vecNm =
 --
 -- Non-representable vectors are never let-bound:
 -- 'Clash.Normalize.Transformations.Inline.inlineOrLiftNonRep' would inline or
--- lift such a let-binding, undoing the sharing.
+-- lift such a let-binding, undoing the sharing. Instead, the let-bindings
+-- around such a vector are floated out, so that 'extractHeadTail' can take a
+-- 'Cons' apart without copying it.
 shareVec
   :: Bool
   -- ^ Whether the vector is representable
@@ -206,18 +209,26 @@ shareVec
   -> NormalizeSession (InScopeSet, Term -> Term, Term)
   -- ^ (Updated in scope set, function binding the vector, the shared vector)
 shareVec isRepresentable is0 vec
-  | not isRepresentable = noShare
-  | Var v <- stripTicks vec, isLocalId v = noShare
+  | not isRepresentable = pure (floatLets is0 id vec)
+  | Var v <- stripTicks vec, isLocalId v = pure (is0, id, vec)
   | otherwise = do
       tcm <- Lens.view tcCache
       v <- mkInternalVar is0 "vec" (inferCoreTypeOf tcm vec)
       pure (extendInScopeSet is0 v, Let (NonRec v vec), Var v)
  where
-  noShare = pure (is0, id, vec)
+  -- Only binders that are not in scope yet are floated, so they cannot capture
+  -- variables of the other arguments of the primitive.
+  floatLets is bind (Let b body)
+    | all (`notElemInScopeSet` is) bndrs
+    = floatLets (extendInScopeSetList is bndrs) (bind . Let b) body
+   where
+    bndrs = map fst (bindToList b)
+  floatLets is bind e = (is, bind, e)
 
 -- | Makes two case statements: the first one extract the _head_ from the given
 -- vector, the latter the tail. Use 'shareVec' on the vector first to prevent
--- it from being duplicated.
+-- it from being duplicated. The fields of a 'Cons' application are returned
+-- as they are.
 extractHeadTail
   :: DataCon
   -- ^ The Cons (:>) constructor
@@ -229,6 +240,9 @@ extractHeadTail
   -- ^ Vector to extract head from
   -> (Term, Term)
   -- ^ (head of vector, tail of vector)
+extractHeadTail consCon _elTy _n (collectArgs -> (Data dc, reverse -> Left t : Left h : _))
+  | dc == consCon
+  = (h, t)
 extractHeadTail consCon elTy n vec =
   case dataConInstArgTys consCon tys of
     Just [coTy, _elTy, restTy] ->
