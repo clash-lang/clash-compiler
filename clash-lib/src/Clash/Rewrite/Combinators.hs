@@ -145,12 +145,43 @@ duplicate its per-constructor case alternatives at every call site for no
 extra benefit.
 -}
 
+{-
+Note [topdown let retry]
+~~~~~~~~~~~~~~~~~~~~~~~~
+A top-down traversal tries 'r' at a @let@ before it rewrites the bindings. A
+rewrite of the @let@ itself that becomes possible only once a binding is
+simplified, such as 'bindConstantVar' on
+
+> letrec x = case (Cons a as) of Cons _ _ _ t -> t in body
+
+then has to wait for the next traversal. Nested chains of such lets fold one
+level per traversal. So when a binding changed, 'topdownR' tries 'r' at the
+@let@ again before it descends into the body.
+-}
+
 -- | Apply a transformation in a topdown traversal
 topdownR :: Rewrite m -> Rewrite m
--- See Note [topdown repeatR] and Note [combinator inlining]
+-- See Note [topdown repeatR], Note [topdown let retry] and
+-- Note [combinator inlining]
 topdownR r = go
  where
-  go = repeatR r >-> allR go
+  go = repeatR r >-> descend
+
+  descend ctx@(TransformContext is c) (Letrec xes body) = do
+    (xes1, Monoid.getAny -> bindsChanged) <- Writer.listen (traverse rewriteBind xes)
+    if bindsChanged
+      then do
+        (e1, Monoid.getAny -> changed) <- Writer.listen (r ctx (Letrec xes1 body))
+        if changed
+          then go ctx e1
+          else Letrec xes1 <$> go (TransformContext is' (LetBody xes1:c)) body
+      else Letrec xes1 <$> go (TransformContext is' (LetBody xes:c)) body
+   where
+    bndrs = map fst xes
+    is' = extendInScopeSetList is bndrs
+    rewriteBind (b,e) = (b,) <$> go (TransformContext is' (LetBinding b bndrs:c)) e
+
+  descend ctx e = allR go ctx e
 {-# INLINE topdownR #-}
 
 {-
