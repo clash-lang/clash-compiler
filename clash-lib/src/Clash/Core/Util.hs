@@ -772,7 +772,17 @@ shouldSplit
 shouldSplit tcm (tyView ->  TyConApp (nameOcc -> "Clash.Explicit.SimIO.SimIO") [tyArg]) =
   -- We also look through `SimIO` to find things like Files
   shouldSplit tcm tyArg
-shouldSplit tcm ty = shouldSplit0 [] tcm (tyView (repView tcm ty))
+shouldSplit tcm ty = castSplit <$> shouldSplit0 [] tcm (tyView tyR)
+ where
+  tyR = repView tcm ty
+
+  -- The product can be wrapped in newtypes: cast to and from the product
+  castSplit split@(dc, Projections projections, tys)
+    | castEqType tcm ty tyR = split
+    | otherwise =
+        ( \args -> Cast (dc args) tyR ty
+        , Projections (\is0 subj -> projections is0 (mkCast tcm subj ty tyR))
+        , tys )
 
 -- | Worker of 'shouldSplit', works on 'TypeView' instead of 'Type'
 --
