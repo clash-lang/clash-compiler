@@ -110,8 +110,8 @@ import Clash.Rewrite.Types
   , inlineWFCacheLimit, primitives)
 import Clash.Rewrite.Util
   ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
-  , isUntranslatable, isUntranslatableType, isVoidWrapper, mkFunction
-  , mkTmBinderFor, zoomExtra)
+  , isRepresentationPreservingCast, isUntranslatable, isUntranslatableType
+  , isVoidWrapper, mkFunction, mkTmBinderFor, zoomExtra)
 import Clash.Rewrite.WorkFree (isWorkFreeIsh)
 import Clash.Normalize.Types
   (NormRewrite, NormalizeSession, specialisationCache)
@@ -589,16 +589,22 @@ collapseRHSNoopsWorker _ letrec letBind body = do
     runCollapseNoop orig =
       runMaybeT (collapseNoop orig) >>= Maybe.maybe (return orig) changed
 
-    collapseNoop (iD,term) = do
+    collapseNoop (iD,term0) = do
+      -- The application can be cast, e.g. from a vector to a signal of it
+      let (term, recast) = peelCasts term0
       (Prim info,args) <- return $ collectArgs term
       identity         <- getIdentity info $ lefts args
-      collapsed        <- collapseToIdentity iD identity
-      return (iD,collapsed)
+      collapsed        <- collapseToIdentity term identity
+      return (iD,recast collapsed)
 
-    collapseToIdentity iD identity = do
+    peelCasts = \case
+      Cast x from to -> let (x1, f) = peelCasts x in (x1, \y -> Cast (f y) from to)
+      x -> (x, id)
+
+    collapseToIdentity term identity = do
       tcm <- Lens.view tcCache
       let aTy = inferCoreTypeOf tcm identity
-          bTy = coreTypeOf iD
+          bTy = inferCoreTypeOf tcm term
       return $ primUCo `TyApp` aTy `TyApp` bTy `App` identity
 
     getIdentity primInfo termArgs = do
@@ -617,7 +623,29 @@ collapseRHSNoopsWorker _ letrec letBind body = do
       isNoop $ bindingTerm binding
     isNoop (Prim PrimInfo{primWorkInfo=WorkIdentity _ []}) = return True
     isNoop (Lam x e) = isNoopApp x (collectArgs e)
+    isNoop (Cast e from to) = do
+      sameRepresentation <- lift (preservesRepresentation from to)
+      if sameRepresentation then isNoop e else return False
+    -- An instantiated type abstraction, such as a class method
+    isNoop e@(TyApp {}) = case dropTypeBetas e of
+      TyApp {} -> return False
+      e1 -> isNoop e1
     isNoop _ = return False
+
+    -- Function types have no HDL representation: compare their parts
+    preservesRepresentation from to = do
+      tcm <- Lens.view tcCache
+      case (splitFunTy tcm from, splitFunTy tcm to) of
+        (Just (argFrom, resFrom), Just (argTo, resTo)) ->
+          (&&) <$> preservesRepresentation argFrom argTo
+               <*> preservesRepresentation resFrom resTo
+        _ -> isRepresentationPreservingCast from to
+
+    -- Instantiating does not change whether a function is the identity
+    dropTypeBetas (TyApp f ty) = case dropTypeBetas f of
+      TyLam _ e -> e
+      f1 -> TyApp f1 ty
+    dropTypeBetas e = e
 
     -- Check whether we have a term of the form:
     --
@@ -630,6 +658,11 @@ collapseRHSNoopsWorker _ letrec letBind body = do
     --
     -- And that the variable 'x' is used by the last primitive in the chain.
     isNoopApp x (Var y,[]) = return (x == y)
+    -- A cast that preserves the representation is a no-op too, e.g. 'coerce'
+    isNoopApp x (Cast e from to,[]) = do
+      sameRepresentation <- lift (preservesRepresentation from to)
+      Monad.guard sameRepresentation
+      isNoopApp x (collectArgs e)
     isNoopApp x (Prim PrimInfo{primWorkInfo=WorkIdentity i []},args) = do
       arg <- getTermArg (lefts args) i
       isNoopApp x (collectArgs arg)
