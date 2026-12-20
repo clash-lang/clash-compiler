@@ -218,10 +218,9 @@ mkCast _ x from to = Cast x from to
 -- callers must then leave the original term untouched.
 squashArgs
   :: TyConMap
-  -> InScopeSet
   -> [AppArg]
   -> Maybe ([Either Term Type], Maybe (Type, Type), [TickInfo])
-squashArgs tcm _is0 = go [] [] Nothing
+squashArgs tcm = go [] [] Nothing
  where
   go acc ticks castM [] =
     Just (reverse acc, castM, reverse ticks)
@@ -274,13 +273,12 @@ squashArgs tcm _is0 = go [] [] Nothing
 -- Returns 'Nothing' when a cast could not be pushed outward.
 squashCollectApp
   :: TyConMap
-  -> InScopeSet
   -> Term
   -> Maybe (Term, [Either Term Type], Maybe (Type, Type), [TickInfo])
-squashCollectApp tcm is0 e =
+squashCollectApp tcm e =
   let (fun, args) = collectAppArgs e
   in  (\(args1, castM, ticks) -> (fun, args1, castM, ticks))
-        <$> squashArgs tcm is0 args
+        <$> squashArgs tcm args
 
 -- | The type @forall a . a@
 undefinedTy ::Type

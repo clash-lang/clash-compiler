@@ -407,7 +407,7 @@ caseCon' ctx@(TransformContext is0 _) e subj ty alts = do
   -- again. When a casted primitive application is scrutinised, we try to
   -- reduce it to WHNF first; the evaluator pushes casts too.
   (Cast {}, _, _)
-    | Just (fun, args1, castM, ticks1) <- squashCollectApp tcm is0 subj
+    | Just (fun, args1, castM, ticks1) <- squashCollectApp tcm subj
     -> Lens.view keepCasts >>= \keep -> if not keep then caseOneAlt e else
        case (fun, castM) of
          (_, Nothing) ->

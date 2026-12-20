@@ -27,7 +27,6 @@ module Clash.Core.Subst
   , mkEmptyTvSubst
   , getTvInScope
   , composeTvSubst
-  , isValidSubst
   -- , mkTvSubst
   , extendTvInScope
   , extendTvInScopeSet
@@ -102,8 +101,7 @@ import           Clash.Core.HasFreeVars
 import           Clash.Core.Name           (eqName, ordName)
 import           Clash.Core.Pretty         (ppr, fromPpr)
 import           Clash.Core.Term
-  (Alt, AppArg (..), Bind(..), Pat (..), Term (..), TickInfo (..),
-   PrimInfo(primName))
+  (Alt, Bind(..), Pat (..), Term (..), TickInfo (..), PrimInfo(primName))
 import           Clash.Core.Type           (Type (..))
 import           Clash.Core.VarEnv
 import           Clash.Core.Var
@@ -1564,5 +1562,3 @@ instance Hashable Type where
 
 instance Hashable Term where
   hashWithSalt = aTermHashWithSalt
-
-deriving instance Eq AppArg

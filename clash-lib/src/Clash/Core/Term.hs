@@ -52,7 +52,6 @@ module Clash.Core.Term
   , walkTerm
   , AppArg (..)
   , collectAppArgs
-  , mkArgApps
   , collectArgs
   , collectArgsTicks
   , collectTicks
@@ -368,15 +367,6 @@ collectAppArgs = go []
   go args (Tick s e)     = go (TickCtx s:args) e
   go args (Cast e t1 t2) = go (CastCtx t1 t2:args) e
   go args e              = (e, args)
-
--- | Inverse of 'collectAppArgs': apply a stack of 'AppArg's to a term.
-mkArgApps :: Term -> [AppArg] -> Term
-mkArgApps = foldl' go
- where
-  go e (TermArg tm)    = App e tm
-  go e (TypeArg ty)    = TyApp e ty
-  go e (TickCtx info)  = Tick info e
-  go e (CastCtx t1 t2) = Cast e t1 t2
 
 -- | Split a (Type)Application in the applied term and it arguments
 collectArgs :: Term -> (Term, [Either Term Type])

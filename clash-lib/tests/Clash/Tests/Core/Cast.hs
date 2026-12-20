@@ -24,7 +24,6 @@ import Clash.Core.Type (Type (..), mkFunTy, mkTyConApp)
 import Clash.Core.TysPrim (intPrimTy, liftedTypeKind, tysPrimMap, wordPrimTy)
 import Clash.Core.Util (castEqType, squashArgs)
 import Clash.Core.Var (TyVar, mkTyVar)
-import Clash.Core.VarEnv (emptyInScopeSet)
 import qualified Clash.Data.UniqMap as UniqMap
 import GHC.Types.SrcLoc (noSrcSpan)
 
@@ -84,7 +83,7 @@ tick :: TickInfo
 tick = SrcSpan noSrcSpan
 
 squash :: [AppArg] -> Maybe ([Either Term Type], Maybe (Type, Type), [TickInfo])
-squash = squashArgs tcm emptyInScopeSet
+squash = squashArgs tcm
 
 -- * Tests
 
