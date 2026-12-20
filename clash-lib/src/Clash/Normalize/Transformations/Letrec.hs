@@ -57,7 +57,7 @@ import Clash.Core.Name (mkUnsafeSystemName, nameOcc)
 import Clash.Core.Subst
 import Clash.Core.Term
   ( Alt, CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
-  , bindToList, collectArgs, collectArgsTicks, collectTicks, isLambdaBodyCtx
+  , bindToList, bindView, collectArgs, collectArgsTicks, collectTicks, isLambdaBodyCtx
   , isTickCtx, mkApps, mkLams, mkTicks, Bind(..), partitionTicks
   , stripAllTicks)
 import Clash.Core.TermInfo (isCon, isLet, isLocalVar, isTick)
@@ -243,16 +243,16 @@ flattenLet = toTransformation "flattenLet" (onLetNode 'flattenLetWorker)
 -- | The 'Let' handler of 'flattenLet'; recurses on the rebuilt let-expression
 -- after merging nested bindings.
 flattenLetWorker :: HasCallStack => NormRewrite
-flattenLetWorker ctx@(TransformContext is0 _) (Letrec binds0 body0@Letrec{}) = do
+flattenLetWorker ctx@(TransformContext is0 _) (Let (bindToList -> binds0) body0@Let{}) = do
   -- deshadow binds1, so binds0 and binds1 don't conflict when merged
   let is1 = extendInScopeSetList is0 (fmap fst binds0)
   case deShadowTerm is1 body0 of
-    Letrec binds1 body1 -> do
+    Let (bindToList -> binds1) body1 -> do
       setChanged
-      flattenLetWorker ctx{tfInScope=is1} (Letrec (binds0 <> binds1) body1)
+      flattenLetWorker ctx{tfInScope=is1} (Let (Rec (binds0 <> binds1)) body1)
     _ -> error "internal error"
 
-flattenLetWorker (TransformContext is0 _) (Letrec binds body) = do
+flattenLetWorker (TransformContext is0 _) (Let (bindView -> (binds, mkBind)) body) = do
   let is1 = extendInScopeSetList is0 (map fst binds)
       bodyOccs = Lens.foldMapByOf
                    freeLocalIds (unionVarEnvWith (+))
@@ -270,13 +270,13 @@ flattenLetWorker (TransformContext is0 _) (Letrec binds body) = do
     [(id1,e1)] | Just occ <- lookupVarEnv id1 bodyOccs, e1WorkFree || occ < 2 ->
       if id1 `elemFreeVars` e1
          -- Except when the binder is recursive!
-         then return (Letrec binds1 body)
+         then return (Let (mkBind binds1) body)
          else let subst = extendIdSubst (mkSubst is2) id1 e1
               in changed (substTm "flattenLet" subst body)
-    _ -> return (Letrec binds1 body)
+    _ -> return (Let (mkBind binds1) body)
   where
     go :: InScopeSet -> LetBinding -> NormalizeSession (InScopeSet,[LetBinding])
-    go isN (id1,collectTicks -> (Letrec binds1 body1,ticks)) = do
+    go isN (id1,collectTicks -> (Let (bindToList -> binds1) body1,ticks)) = do
       let bs1 = map fst binds1
       let (binds2,body2,isN1) =
             -- We need to deshadow because we're merging nested let-expressions
@@ -288,8 +288,8 @@ flattenLetWorker (TransformContext is0 _) (Letrec binds body) = do
             -- This is much better than blindly calling freshenTm, and saves
             -- almost 30% run-time of the normalization phase on some examples.
             if any (`elemInScopeSet` isN) bs1 then
-              case deShadowTerm isN (Letrec binds1 body1) of
-                Letrec bindsN bodyN ->
+              case deShadowTerm isN (Let (Rec binds1) body1) of
+                Let (bindToList -> bindsN) bodyN ->
                   (bindsN,bodyN,extendInScopeSetList isN (map fst bindsN))
                 _ -> error "internal error"
             else
@@ -346,7 +346,7 @@ recToLetRec (TransformContext is0 []) e = do
                            $ map (second (const resV)) toInline
               others'      = map (second (substTm "recToLetRec" substsInline))
                                  others
-          changed $ mkLams (Letrec others' resV) args
+          changed $ mkLams (Let (Rec others') resV) args
         _ -> return e
     _ -> return e
   where
@@ -483,7 +483,7 @@ simpleCSE = toTransformation "CSE" (onLet 'simpleCSEWorker)
 simpleCSEWorker
   :: HasCallStack
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
-simpleCSEWorker (TransformContext is0 _) term (bindToList -> bndrsX) body = do
+simpleCSEWorker (TransformContext is0 _) term (bindView -> (bndrsX, mkBind)) body = do
   let bndrs = inverseTopSortLetBindings bndrsX
   let is1 = extendInScopeSetList is0 (map fst bndrs)
   ((subst,bndrs1), change) <- listen $ reduceBinders (mkSubst is1) [] bndrs
@@ -500,7 +500,7 @@ simpleCSEWorker (TransformContext is0 _) term (bindToList -> bndrsX) body = do
      then
        let bndrs2 = map (second (substTm "simpleCSE.bndrs" subst)) bndrs1
            body1 = substTm "simpleCSE.body" subst body
-        in changed (Letrec bndrs2 body1)
+        in changed (Let (mkBind bndrs2) body1)
      else
        return term
 {-# SCC simpleCSEWorker #-}
@@ -522,7 +522,7 @@ topLetWorker (TransformContext is0 ctx) e
             argId <- mkTmBinderFor is0 tcm (mkUnsafeSystemName "result" 0) e
             changed (Let (NonRec argId e) (Var argId))
 
-topLetWorker (TransformContext is0 ctx) e@(Letrec binds body)
+topLetWorker (TransformContext is0 ctx) e@(Let (bindToList -> binds) body)
   | all (\c -> isLambdaBodyCtx c || isTickCtx c) ctx
   = do
     let localVar = isLocalVar body
@@ -539,7 +539,7 @@ topLetWorker (TransformContext is0 ctx) e@(Letrec binds body)
         -- Let binds (Let (NonRec argId body) (Var argId))
         --
         -- but this makes tests/shouldwork/SimIO/Test00.hs fail.
-        changed (Letrec (binds ++ [(argId, body)]) (Var argId))
+        changed (Let (Rec (binds ++ [(argId, body)])) (Var argId))
 
 topLetWorker _ e = return e
 {-# SCC topLetWorker #-}

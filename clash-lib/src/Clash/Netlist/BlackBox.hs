@@ -74,7 +74,7 @@ import           Clash.Core.Pretty             (showPpr)
 import           Clash.Core.Subst              (extendIdSubst, mkSubst, substTm)
 import           Clash.Core.Term               as C
   (IsMultiPrim (..), PrimInfo (..), Term (..), WorkInfo (..), collectArgs,
-   collectArgsTicks, collectBndrs, mkApps, PrimUnfolding(..))
+   bindToList, collectArgsTicks, collectBndrs, mkApps, PrimUnfolding(..))
 import           Clash.Core.TermInfo
 import           Clash.Core.Type               as C
   (Type (..), ConstTy (..), TypeView (..), mkFunTy, splitFunTys, tyView)
@@ -850,7 +850,7 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
       -- Given that we're creating a sequential list of statements from the
       -- let-bindings, make sure that everything is inverse topologically sorted
       (bs,res) = case res0 of
-        Letrec bsU e | let bsN = inverseTopSortLetBindings bsU -> case e of
+        Let (bindToList -> bsU) e | let bsN = inverseTopSortLetBindings bsU -> case e of
           C.Var resN -> (bsN,resN)
           _ ->
             let u = case dst of
@@ -883,7 +883,7 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
           -- Get all the "original" let-bindings, without the above "mealyres".
           -- We don't want to make a NetDecl for it.
           bindersN = case res0 of
-            Letrec _ (C.Var {}) -> binders2
+            Let _ (C.Var {}) -> binders2
             _                   -> init binders2
 
       -- Create new net declarations for state-binders, input-binders, and all
@@ -904,7 +904,7 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
       -- which is not what we want. We want to assign the last expression to the
       -- LHS of 'mealyIO'.
       let bindersE = case res0 of
-                        Letrec _ (C.Var {}) -> binders2
+                        Let _ (C.Var {}) -> binders2
                         _ -> case dst of
                           -- See above why we do this.
                           CoreId u0 -> init binders2 ++ [(u0,snd (last binders2))]
@@ -915,7 +915,7 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
       -- or in case we had to create a new identifier because the original LHS
       -- was not available: then we need to assign
       (resExpr,resDecls) <- case res0 of
-        Letrec _ (C.Var {}) -> mkExpr False Concurrent dst (C.Var result)
+        Let _ (C.Var {}) -> mkExpr False Concurrent dst (C.Var result)
         _ -> case dst of
           CoreId {} -> pure (Noop,[])
           _ -> mkExpr False Sequential dst (C.Var result)
@@ -1007,7 +1007,7 @@ collectBindIO dst (m:Lam x q@e:_) = do
           return (Identifier (Id.unsafeFromCoreId result) Nothing, netDecls ++ ds0 ++ ds1)
         _ -> error "internal error"
     _ -> case substTm "collectBindIO2" subst e of
-      Letrec {} -> error "internal error"
+      Let {} -> error "internal error"
       (collectArgs -> (Prim p,args))
         | primName p == "Clash.Explicit.SimIO.bindSimIO#" -> do
             (expr,ds1) <- collectBindIO dst (lefts args)

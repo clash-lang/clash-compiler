@@ -63,7 +63,7 @@ import           Clash.Annotations.BitRepresentation.Internal (buildCustomReprs)
 import           Clash.Annotations.Primitive (HDL, extractPrim)
 
 import           Clash.Core.Subst        (extendGblSubstList, mkSubst, substTm)
-import           Clash.Core.Term         (Term (..), mkLams, mkTyLams)
+import           Clash.Core.Term         (Bind (..), Term (..), mkLams, mkTyLams)
 import           Clash.Core.Type         (Type (..), TypeView (..), mkFunTy, splitFunForallTy, tyView)
 import           Clash.Core.TyCon        (TyConMap, TyConName, isNewTypeTc)
 import           Clash.Core.TysPrim      (tysPrimMap)
@@ -313,7 +313,7 @@ processBind primMap unlocatable = \case
                vsV   = map Var vsL
                subst = extendGblSubstList (mkSubst emptyInScopeSet) (zip vsL vsV)
                lbs   = zipWith (\b vL -> (vL,substTm "mkBindings" subst (bindingTerm b))) tms vsL
-               tms1  = zipWith (\b (i, _) -> (bindingId b, b { bindingTerm = Letrec lbs (Var i), bindingRecursive = False })) tms lbs
+               tms1  = zipWith (\b (i, _) -> (bindingId b, b { bindingTerm = Let (Rec lbs) (Var i), bindingRecursive = False })) tms lbs
            in  return tms1
 
 -- | Convert a single class operation. See 'processBind'.

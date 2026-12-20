@@ -491,7 +491,7 @@ inlineBinders condition (TransformContext inScope0 _) expr (Rec xes) res = do
             substituteBinders inScope1 toInline toKeep res
       case toInlRec ++ toKeep1 of
         []   -> changed res1
-        xes1 -> changed (Letrec xes1 res1)
+        xes1 -> changed (Let (Rec xes1) res1)
 
 -- | Determine whether a binder is a join-point created for a complex case
 -- expression.
@@ -519,7 +519,7 @@ tailCalls id_ = \case
                 Just 0 -> tailCalls id_ l
                 _      -> Nothing
   TyApp l _ -> tailCalls id_ l
-  Letrec bs e ->
+  Let (bindToList -> bs) e ->
     let (bsIds,bsExprs) = unzip bs
         bsTls           = map (tailCalls id_) bsExprs
         bsIdsUsed       = mapMaybe (\(l,r) -> pure l <* r) (zip bsIds bsTls)
@@ -652,7 +652,7 @@ inlineOrLiftBinders
   -> Bind Term
   -> Term
   -> RewriteMonad extra Term
-inlineOrLiftBinders condition inlineOrLift (TransformContext inScope0 _) e (bindToList -> bndrs) body = do
+inlineOrLiftBinders condition inlineOrLift (TransformContext inScope0 _) e (bindView -> (bndrs, mkBind)) body = do
   (toReplace,toKeep) <- partitionM condition bndrs
   case toReplace of
     [] -> return e
@@ -670,7 +670,7 @@ inlineOrLiftBinders condition inlineOrLift (TransformContext inScope0 _) e (bind
                            toKeep1 body1
       case toKeep2 of
         [] -> changed body2
-        _  -> changed (Letrec toKeep2 body2)
+        _  -> changed (Let (mkBind toKeep2) body2)
 
 -- | Create a global function for a Let-binding and return a Let-binding where
 -- the RHS is a reference to the new global function applied to the free
@@ -911,7 +911,7 @@ bindPureHeap tcm heap rw ctx0@(TransformContext is0 hist) e = do
     -- † https://github.com/clash-lang/clash-compiler/pull/1354#issuecomment-635430374
     -- ‡ https://www.microsoft.com/en-us/research/wp-content/uploads/2016/07/supercomp-by-eval.pdf
     bs <- Lens.use bindings
-    inlineBinders (inlineTest bs) ctx0 (Letrec bndrs e1) (Rec bndrs) e1 >>= \case
+    inlineBinders (inlineTest bs) ctx0 (Let (Rec bndrs) e1) (Rec bndrs) e1 >>= \case
       e2@(Let bnders1 e3) ->
         pure (fromMaybe e2 (removeUnusedBinders bnders1 e3))
       e2 ->
@@ -949,7 +949,7 @@ removeUnusedBinders (Rec binds) body =
   case filter ((`elemVarEnv` used) . fst) binds of
     [] -> Just body
     qqL | not (List.equalLength qqL binds)
-        -> Just (Letrec qqL body)
+        -> Just (Let (Rec qqL) body)
         | otherwise
         -> Nothing
  where

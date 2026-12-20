@@ -20,7 +20,7 @@ import Test.Tasty.HUnit
 
 import Clash.Core.Literal (Literal (IntLiteral))
 import Clash.Core.Name (Name (..), NameSort (User))
-import Clash.Core.Term (Pat (..), Term (..), mkApps)
+import Clash.Core.Term (Bind (..), Pat (..), Term (..), mkApps)
 import Clash.Core.Var (Id, Var (..))
 import Clash.Normalize.Transformations.DEC (disjointExpressionConsolidation)
 import Clash.Normalize.Types (NormRewrite)
@@ -57,7 +57,7 @@ decTerm bUniq =
   Case (Var sId) intTy
     [ (DefaultPat, App (Var fId) (Var yId))
     , ( LitPat (IntLiteral 1)
-      , Letrec [(b, intLit 3)]
+      , Let (Rec [(b, intLit 3)])
           (mkApps (Var kId) [Left (Var b), Left (App (Var fId) (Var xId))]))
     ]
  where

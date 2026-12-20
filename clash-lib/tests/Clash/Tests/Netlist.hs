@@ -21,7 +21,7 @@ import Clash.Annotations.Primitive (HDL (VHDL))
 import Clash.Backend (initBackend)
 import Clash.Backend.VHDL (VHDLState)
 import Clash.Core.Name (NameSort (User))
-import Clash.Core.Term (Term (..))
+import Clash.Core.Term (Bind (..), Term (..))
 import Clash.Core.VarEnv (unitVarEnv)
 import Clash.Driver.Types (ClashEnv (..))
 import Clash.Netlist (mkFunApp, runNetlistMonad)
@@ -83,7 +83,7 @@ mkFunInputLocalShadowingGlobal = do
       r = intId User "r" 63
       res = intId User "res" 62
       -- The global binder is in normal form, so it can become a component
-      bs = mkBindingMap [(fGlobal, Lam a (Letrec [(r, Var a)] (Var r)))]
+      bs = mkBindingMap [(fGlobal, Lam a (Let (Rec [(r, Var a)]) (Var r)))]
       -- The default rewrite environment of "Test.Clash.Rewrite", for its type
       -- translator and 'ClashEnv'
       env = def :: RewriteEnv

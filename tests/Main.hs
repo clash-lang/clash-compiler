@@ -837,6 +837,7 @@ runClashTest t3105Env = defaultMain
         , let _opts = def { hdlTargets = [VHDL], hdlLoad = [], hdlSim = []}
            in runTest "T3021" _opts
         , runTest "T3041" def{hdlSim=[], hdlLoad=[]}
+        , runTest "T3044_Rec_NonRec_confusion" def{hdlSim=[]}
         , let _opts = def { hdlTargets = [VHDL], hdlLoad = [], hdlSim = []}
            in runTest "T3066" _opts
         , let _opts = def { hdlTargets = [VHDL], hdlLoad = [], hdlSim = []}

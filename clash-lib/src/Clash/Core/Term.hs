@@ -1,7 +1,7 @@
 {-|
   Copyright   :  (C) 2012-2016, University of Twente,
                           2017, Google Inc.
-                     2021-2024, QBayLogic B.V.
+                     2021-2026, QBayLogic B.V.
   License     :  BSD2 (see the file LICENSE)
   Maintainer  :  QBayLogic B.V. <devops@qbaylogic.com>
 
@@ -13,12 +13,11 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE UndecidableInstances #-}
 
 module Clash.Core.Term
-  ( Term (.., Letrec)
+  ( Term (..)
   , mkAbstraction
   , mkTyLams
   , mkLams
@@ -30,6 +29,7 @@ module Clash.Core.Term
   , varToId
   , Bind(..)
   , bindToList
+  , bindView
   , LetBinding
   , Pat (..)
   , patIds
@@ -100,11 +100,17 @@ data Term
   | Tick    !TickInfo !Term                 -- ^ Annotated term
   deriving (Show, Generic, NFData, Binary)
 
--- TODO When it is possible, remove this pattern.
-pattern Letrec :: [LetBinding] -> Term -> Term
-pattern Letrec bs x <- Let (bindToList -> bs) x
+-- | The bindings of a let, and a function that rebuilds bindings of the same
+-- kind. Meant as a view pattern: @Let (bindView -> (bs, mkBind)) body@.
+--
+-- A 'NonRec' is rebuilt as a 'NonRec' from a single binding; any other number
+-- of bindings gives a 'Rec'.
+bindView :: Bind a -> ([(Id, a)], [(Id, a)] -> Bind a)
+bindView (NonRec i x) = ([(i, x)], mkBind)
  where
-  Letrec bs x = Let (Rec bs) x
+  mkBind [(j, y)] = NonRec j y
+  mkBind bs = Rec bs
+bindView (Rec xs) = (xs, Rec)
 
 bindToList :: Bind a -> [(Id, a)]
 bindToList (NonRec i x) = [(i, x)]

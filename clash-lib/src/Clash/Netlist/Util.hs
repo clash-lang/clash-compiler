@@ -94,7 +94,7 @@ import           Clash.Core.Subst
    extendInScopeIdList, mkSubst, substTm)
 import           Clash.Core.Term
   (primMultiResult, MultiPrimInfo(..), Alt, LetBinding, Pat (..), Term (..), TickInfo (..), NameMod (..),
-   IsMultiPrim (..), collectArgsTicks, collectTicks, collectBndrs, PrimInfo(primName), mkTicks, stripTicks)
+   IsMultiPrim (..), Bind (..), bindToList, collectArgsTicks, collectTicks, collectBndrs, PrimInfo(primName), mkTicks, stripTicks)
 import           Clash.Core.TermInfo
 import           Clash.Core.TermLiteral (termToDataError)
 import           Clash.Core.TyCon
@@ -169,8 +169,8 @@ isFilteredVoid :: FilteredHWType -> Bool
 isFilteredVoid = isVoid . stripFiltered
 
 squashLets :: Term -> Term
-squashLets (Letrec xs (Letrec ys e)) =
-  squashLets (Letrec (xs <> ys) e)
+squashLets (Let (bindToList -> xs) (Let (bindToList -> ys) e)) =
+  squashLets (Let (Rec (xs <> ys)) e)
 squashLets e = e
 
 -- | Split a normalized term into: a list of arguments, a list of let-bindings,
@@ -181,13 +181,13 @@ splitNormalized
   -> Term
   -> (Either String ([Id],[LetBinding],Id))
 splitNormalized tcm expr = case collectBndrs expr of
-  (args, collectTicks -> (squashLets -> Letrec xes e, ticks))
+  (args, collectTicks -> (squashLets -> Let (bindToList -> xes) e, ticks))
     | (tmArgs,[]) <- partitionEithers args -> case stripTicks e of
         Var v -> Right (tmArgs, fmap (second (`mkTicks` ticks)) xes,v)
         t     -> Left ($(curLoc) ++ "Not in normal form: res not simple var: " ++ showPpr t)
     | otherwise -> Left ($(curLoc) ++ "Not in normal form: tyArgs")
   _ ->
-    Left ($(curLoc) ++ "Not in normal form: no Letrec:\n\n" ++ showPpr expr ++
+    Left ($(curLoc) ++ "Not in normal form: no let:\n\n" ++ showPpr expr ++
           "\n\nWhich has type:\n\n" ++ showPpr ty)
  where
   ty = inferCoreTypeOf tcm expr

@@ -63,7 +63,7 @@ import           Clash.Core.Pretty                (showPpr)
 import           Clash.Core.Term
   (IsMultiPrim (..), PrimInfo (..), mpi_resultTypes,  Alt, Pat (..), Term (..),
    TickInfo (..), collectArgs, collectArgsTicks,
-   collectTicks, mkApps, mkTicks, stripTicks)
+   bindToList, collectTicks, mkApps, mkTicks, stripTicks)
 import qualified Clash.Core.Term                  as Core
 import           Clash.Core.TermInfo              (multiPrimInfo', splitMultiPrimArgs)
 import           Clash.Core.Type
@@ -889,13 +889,12 @@ mkExpr bbEasD declType bndr app =
         return ( Identifier argNm Nothing
                , NetDecl' Nothing argNm hwTyA Nothing:decls)
     Case _ _ [] -> invalid "No case alternatives\n\n"
-    Letrec binders body -> do
+    Let (bindToList -> binders) body -> do
       netDecls <- concatMapM mkNetDecl binders
       decls    <- concatMapM (uncurry (mkDeclarations' declType)) binders
       (bodyE,bodyDecls) <- mkExpr bbEasD declType bndr (mkApps (mkTicks body ticks) args)
       return (bodyE,netDecls ++ decls ++ bodyDecls)
     Core.Literal _ -> invalid "application of literal"
-    Let _ _ -> invalid "application of let"
     TyApp _ _ -> invalid "application of type application"
     Tick _ _ -> invalid "application of tick"
     Cast _ _ _ -> invalid "application of cast"

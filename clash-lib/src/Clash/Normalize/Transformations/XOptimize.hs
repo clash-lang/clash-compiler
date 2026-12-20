@@ -31,7 +31,7 @@ import Clash.Core.DataCon (DataCon)
 import Clash.Core.HasType
 import Clash.Core.Term
   ( Alt, IsMultiPrim(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
-  , WorkInfo(..), collectArgs, PrimUnfolding(..))
+  , WorkInfo(..), Bind(..), collectArgs, PrimUnfolding(..))
 import Clash.Core.Type (TyVar, Type)
 import Clash.Core.Util (mkInternalVar)
 import Clash.Core.Var (Id)
@@ -103,7 +103,7 @@ xOptimizeSingle is subj (DataPat dc tvs vars, expr) = do
   let fieldTys = fmap coreTypeOf vars
   lets <- Monad.zipWithM (mkFieldSelector is subjId dc tvs fieldTys) vars [0..]
 
-  changed (Letrec ((subjId, subj) : lets) expr)
+  changed (Let (Rec ((subjId, subj) : lets)) expr)
 
 xOptimizeSingle _ _ (_, expr) = changed expr
 

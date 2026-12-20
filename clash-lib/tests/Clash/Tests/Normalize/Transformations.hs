@@ -1,5 +1,5 @@
 {-|
-Copyright  :  (C) 2020, QBayLogic B.V.
+Copyright  :  (C) 2020-2026, QBayLogic B.V.
 License    :  BSD2 (see the file LICENSE)
 Maintainer :  QBayLogic B.V. <devops@qbaylogic.com>
 -}
@@ -22,7 +22,7 @@ import Test.Clash.Rewrite (parseToTermQQ, parseToTerm)
 
 t1337a :: Term
 t1337a = fromMaybe (error "failed to build term") $ do
-  Letrec binds result <- pure $
+  Let (bindToList -> binds) result <- pure $
     [parseToTermQQ|
       let
         -- Types don't mean anything for this example
@@ -42,7 +42,7 @@ t1337a = fromMaybe (error "failed to build term") $ do
 
   let keep1 = inlineBndrsCleanup is (mkVarEnv inlines) emptyVarEnv [snd keep0]
 
-  return (Letrec keep1 result)
+  return (Let (Rec keep1) result)
 
 t1337a_result :: Term
 t1337a_result = [parseToTermQQ|
@@ -57,7 +57,7 @@ t1337a_result = [parseToTermQQ|
 t1337b :: Term
 t1337b = fromMaybe (error "failed to build term") $ do
 
-  Letrec binds result <- pure $
+  Let (bindToList -> binds) result <- pure $
     [parseToTermQQ|
       let
         -- Types don't mean anything for this example
@@ -78,7 +78,7 @@ t1337b = fromMaybe (error "failed to build term") $ do
 
   let keep1 = inlineBndrsCleanup is (mkVarEnv inlines) emptyVarEnv [snd keep0]
 
-  return (Letrec keep1 result)
+  return (Let (Rec keep1) result)
 
 t1337b_result :: Term
 t1337b_result = [parseToTermQQ|
@@ -92,7 +92,7 @@ t1337b_result = [parseToTermQQ|
 
 t1337c :: Term
 t1337c = fromMaybe (error "failed to build term") $ do
-  Letrec binds result <- pure $
+  Let (bindToList -> binds) result <- pure $
     [parseToTermQQ|
       let
         result_1, a_2, b_3, c_4 :: Int
@@ -112,7 +112,7 @@ t1337c = fromMaybe (error "failed to build term") $ do
 
   let keep1 = inlineBndrsCleanup is (mkVarEnv inlines) emptyVarEnv [snd keep0]
 
-  return (Letrec keep1 result)
+  return (Let (Rec keep1) result)
 
 t1337c_result :: Term
 t1337c_result = [parseToTermQQ|

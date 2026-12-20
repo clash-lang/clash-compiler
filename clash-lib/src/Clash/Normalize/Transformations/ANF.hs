@@ -47,7 +47,7 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst (deshadowLetExpr, freshenTm)
 import Clash.Core.Term
   ( Alt, CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
-  , collectArgs, collectTicks, mkTicks, partitionTicks, stripTicks)
+  , Bind (..), bindToList, collectArgs, collectTicks, mkTicks, partitionTicks, stripTicks)
 import Clash.Core.TermInfo (isCon, isLocalVar, isPrim, isVar)
 import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Type (Type, TypeView(..), coreView, tyView)
@@ -177,7 +177,7 @@ makeANF ctx@(TransformContext is0 _) e0 = do
       _  -> do
         let (e3,ticks) = collectTicks e2
             (srcTicks,nmTicks) = partitionTicks ticks
-            e4 = Letrec bndrs (mkTicks e3 srcTicks)
+            e4 = Let (Rec bndrs) (mkTicks e3 srcTicks)
             -- XXX: This check critically relies on ANF freshening the whole term (`freshenTm`)
             freeVars = mkVarSet . Lens.toListOf freeLocalVars
             escaped = freeVars e4 `differenceVarSet` freeVars e0
@@ -290,7 +290,7 @@ collectANF ctx e@(App appf arg)
         -- See Note [ANF InScopeSet]
         tellBinders [(argId,arg)]
         return (App appf (Var argId))
-      (True,False,_,Letrec binds body) -> do
+      (True,False,_,Let (bindToList -> binds) body) -> do
         tellBinders binds
         return (App appf body)
       _ -> return e
@@ -298,7 +298,7 @@ collectANF ctx e@(App appf arg)
   isSimBind (Prim p) = primName p == "Clash.Explicit.SimIO.bindSimIO#"
   isSimBind _ = False
 
-collectANF _ (Letrec binds body) = do
+collectANF _ (Let (bindToList -> binds) body) = do
   tcm <- Lens.view tcCache
   let isSimIO = isSimIOTy tcm (inferCoreTypeOf tcm body)
   untranslatable <- lift (isUntranslatable False body)
