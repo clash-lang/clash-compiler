@@ -165,7 +165,11 @@ castEqType tcm = go
     (FunTy a1 r1, FunTy a2 r2) -> go a1 a2 && go r1 r2
     (FunTy {}, TyConApp tc _) | inert tc -> False
     (TyConApp tc _, FunTy {}) | inert tc -> False
-    _ -> normalizeFamilies tcm ty1 == normalizeFamilies tcm ty2
+    -- Synthesis attributes are not part of the type of a value
+    (OtherType (AnnType _ ty1'), _) -> go ty1' ty2
+    (_, OtherType (AnnType _ ty2')) -> go ty1 ty2'
+    _ -> normalizeFamilies tcm (stripAllAnnTypes ty1)
+      == normalizeFamilies tcm (stripAllAnnTypes ty2)
 
   -- A head 'normalizeFamilies' cannot rewrite: not a type family
   -- ('FunTyCon'), and not a transparent newtype. Keep in sync with

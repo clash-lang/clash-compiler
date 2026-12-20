@@ -61,6 +61,7 @@ module Clash.Core.Type
   , varAttrs
   , typeAttrs
   , stripAnnTypes
+  , stripAllAnnTypes
   )
 where
 
@@ -471,6 +472,13 @@ typeAttrs _                    = []
 stripAnnTypes :: Type -> Type
 stripAnnTypes (AnnType _ typ) = stripAnnTypes typ
 stripAnnTypes typ             = typ
+
+-- | Remove all 'AnnType' wrappers from a type, also the ones nested in it.
+stripAllAnnTypes :: Type -> Type
+stripAllAnnTypes (AnnType _ typ) = stripAllAnnTypes typ
+stripAllAnnTypes (AppTy fun arg) = AppTy (stripAllAnnTypes fun) (stripAllAnnTypes arg)
+stripAllAnnTypes (ForAllTy tv typ) = ForAllTy tv (stripAllAnnTypes typ)
+stripAllAnnTypes typ = typ
 
 -- | Is a type a function type?
 isFunTy :: TyConMap

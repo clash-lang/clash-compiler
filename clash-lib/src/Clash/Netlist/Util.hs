@@ -101,7 +101,7 @@ import           Clash.Core.TyCon
   (TyCon (FunTyCon), TyConName, TyConMap, tyConDataCons)
 import           Clash.Core.Type
   (LitTy (..), Type (..), TyVar, TypeView (..), coreView, repView1, normalizeType,
-   splitRepFunForallTy, splitTyConAppM, stripAnnTypes, tyView)
+   splitRepFunForallTy, splitTyConAppM, stripAllAnnTypes, stripAnnTypes, tyView)
 import           Clash.Core.Util
   (splitShouldSplit, substArgTys, tyLitShow)
 import           Clash.Core.Var
@@ -246,8 +246,9 @@ coreTypeToHWTypeM' ty =
 -- @Index 256 ~ Integer@ -- must not be silently dropped.
 castHasSameRepr :: Type -> Type -> NetlistMonad Bool
 castHasSameRepr from to = do
-  fromHwTyM <- coreTypeToHWTypeM' from
-  toHwTyM <- coreTypeToHWTypeM' to
+  -- Synthesis attributes belong to a net, not to the value on it
+  fromHwTyM <- coreTypeToHWTypeM' (stripAllAnnTypes from)
+  toHwTyM <- coreTypeToHWTypeM' (stripAllAnnTypes to)
   pure (fromHwTyM == toHwTyM)
 
 

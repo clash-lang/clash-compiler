@@ -66,7 +66,8 @@ import           Clash.Core.Subst
   (substTmEnv, aeqTerm, aeqType, extendIdSubst, mkSubst, substTm, eqTerm)
 import           Clash.Core.Term
 import           Clash.Core.TyCon            (TyConMap)
-import           Clash.Core.Type             (Type (..), normalizeType)
+import           Clash.Core.Type
+  (Type (..), normalizeType, stripAllAnnTypes)
 import           Clash.Core.Var
   (Id, IdScope (..), TyVar, Var (..), isGlobalId, mkGlobalId, mkLocalId, mkTyVar)
 import           Clash.Core.VarEnv
@@ -845,8 +846,8 @@ isRepresentationPreservingCast ty1 ty2 = do
   tt <- Lens.view typeTranslator
   reprs <- Lens.view customReprs
   tcm <- Lens.view tcCache
-  hwTy1 <- runWithHWTypeCache (coreTypeToHWType tt reprs tcm ty1)
-  hwTy2 <- runWithHWTypeCache (coreTypeToHWType tt reprs tcm ty2)
+  hwTy1 <- runWithHWTypeCache (coreTypeToHWType tt reprs tcm (stripAllAnnTypes ty1))
+  hwTy2 <- runWithHWTypeCache (coreTypeToHWType tt reprs tcm (stripAllAnnTypes ty2))
   pure $ case (hwTy1, hwTy2) of
     (Right a, Right b) -> stripFiltered a == stripFiltered b
     _ -> False
