@@ -94,7 +94,7 @@ import Clash.Core.VarEnv
   ( InScopeSet, VarEnv, VarSet, elemUniqInScopeSet, elemVarEnv, elemVarSet
   , eltsVarEnv, emptyVarEnv, extendInScopeSetList, extendVarEnv
   , foldlWithUniqueVarEnv', lookupVarEnv, lookupVarEnvDirectly, mkVarEnv, mkVarSet
-  , notElemVarSet, nullVarEnv, unionVarEnv, unionVarEnvWith, unitVarSet)
+  , notElemVarSet, nullVarEnv, unionVarEnv, unionVarEnvWith, unitVarEnv, unitVarSet)
 import Clash.Debug (trace)
 import Clash.Driver.Types (Binding(..))
 import Clash.Primitives.Types
@@ -156,18 +156,22 @@ bindConstantVar =
 bindConstantVarWorker
   :: HasCallStack
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
-bindConstantVarWorker ctx node bind body
-  | Term.Rec xes <- bind
-  , renames <- userAliasRenames xes
-  , not (nullVarEnv renames)
-  = do
-    -- See 'userAliasRenames'
+bindConstantVarWorker ctx node bind body = do
+  keep <- Lens.view keepCasts
+  let
+    renames = case bind of
+      Term.Rec xes
+        | keep -> userAliasRenames xes `unionVarEnv` resultAliasRenames xes body
+        | otherwise -> userAliasRenames xes
+      _ -> emptyVarEnv
+  if nullVarEnv renames then
+    inlineBinders test ctx node bind body
+  else do
+    -- See 'userAliasRenames' and 'resultAliasRenames'
     let node1 = renameIds renames node
     case node1 of
       Let bind1 body1 -> changed =<< inlineBinders test ctx node1 bind1 body1
       _ -> error "bindConstantVar: renaming changed the shape of a let-expression"
-  | otherwise
-  = inlineBinders test ctx node bind body
   where
     TransformContext _ ctxFrames = ctx
     -- Variables bound by let-expressions enclosing this one
@@ -247,6 +251,32 @@ userAliasRenames xes =
   ]
  where
   bound = mkVarSet (map fst xes)
+
+-- | The result of a let-expression can be a compiler-named alias of a cast of
+-- a user-named variable, e.g. @result@ in:
+--
+-- > letrec
+-- >   acc = register# ...
+-- >   result = acc ▷ ...
+-- > in result
+--
+-- 'bindConstantVar' does not inline such an alias, so give it the user's
+-- name: it is the name the result would have had without the cast.
+resultAliasRenames :: [(Id, Term)] -> Term -> VarEnv Id
+resultAliasRenames xes (stripTicks -> Var u)
+  | nameSort (varName u) /= User
+  , Just e <- List.lookup u xes
+  , Var v <- uncast e
+  , u /= v
+  , nameSort (varName v) == User
+  , v `elem` map fst xes
+  = unitVarEnv u (u {varName = (varName u) {nameOcc = nameOcc (varName v), nameSort = User}})
+ where
+  uncast = \case
+    Cast x _ _ -> uncast x
+    Tick _ x -> uncast x
+    x -> x
+resultAliasRenames _ _ = emptyVarEnv
 
 -- | Mark to track progress of 'reduceBindersCleanup'
 data Mark = Temp | Done | Rec
