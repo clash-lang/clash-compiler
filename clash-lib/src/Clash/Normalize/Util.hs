@@ -83,7 +83,7 @@ import           Clash.Normalize.Types
 import           Clash.Primitives.Util   (constantArgs)
 import           Clash.Rewrite.Types
   (RewriteMonad, TransformContext(..), bindings, curFun, debugOpts, extra,
-   tcCache, primitives)
+   keepCasts, tcCache, primitives)
 import           Clash.Rewrite.Util
   (cloneNameWithBindingMap, runRewrite, mkTmBinderFor, mkDerivedName)
 import           Clash.Unique
@@ -379,6 +379,17 @@ constantSpecInfo ctx e = do
 
       (Literal _,_, _ticks) ->
         pure (constantCsr e)
+
+      -- A cast of a constant is a constant
+      (Cast e0 from to, [], ticks) -> do
+        keep <- Lens.view keepCasts
+        csr <- if keep then constantSpecInfo ctx e0 else bindCsr ctx e
+        if not keep then
+          pure csr
+        else if csrFoundConstant csr then
+          pure csr {csrNewTerm = mkTicks (Cast (csrNewTerm csr) from to) ticks}
+        else
+          bindCsr ctx e
 
       _ ->
         bindCsr ctx e
