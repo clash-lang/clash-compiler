@@ -88,6 +88,7 @@ flagsClash r = [
   , defFlag "fclash-timescale-precision"         $ SepArg (setTimescalePrecision r)
   , defFlag "fclash-ignore-broken-ghcs"          $ NoArg (liftEwM (setIgnoreBrokenGhcs r))
   , defFlag "fclash-no-concurrent-topentity-compilation" $ NoArg (liftEwM (setNoConcurrentTopEntities r))
+  , defFlag "fclash-no-keep-casts"               $ NoArg (liftEwM (setNoKeepCasts r))
   , defFlag "fclash-debug-manifest-hash"         $ NoArg (liftEwM (setDebugManifestHash r))
   ] ++ warningFlags r
 
@@ -319,6 +320,9 @@ setTimescalePrecision r s =
         c{opt_timescalePrecision = period}
     Nothing ->
       addWarn $ "Could not parse " <> s <> " as a period."
+
+setNoKeepCasts :: IORef ClashOpts -> IO ()
+setNoKeepCasts r = modifyIORef r (\c -> c {opt_keepCasts = False})
 
 setOldInlineStrategy :: IORef ClashOpts -> IO ()
 setOldInlineStrategy r = modifyIORef r (\c -> c {opt_newInlineStrat = False})

@@ -53,7 +53,7 @@ import qualified Data.IntMap.Strict          as IntMap
 import           Data.Hashable               (Hashable (..))
 import           Data.HashMap.Strict         (HashMap)
 import qualified Data.HashMap.Strict         as HashMap
-import           Data.Maybe                  (fromMaybe,listToMaybe,mapMaybe)
+import           Data.Maybe                  (catMaybes,fromMaybe,listToMaybe,mapMaybe)
 import           Data.Sequence               (Seq, (|>))
 import qualified Data.Sequence               as Seq
 import           Data.Text                   (Text, pack)
@@ -104,6 +104,7 @@ import GHC.Types.Literal (Literal (..), LitNumType (..), literalType)
 import GHC.Unit.Module (moduleName, moduleNameString)
 import GHC.Types.Name
   (Name, nameModule_maybe, nameOccName, nameUnique, getSrcSpan)
+import GHC.Builtin.Names  (integerTyConKey, naturalTyConKey)
 import GHC.Types.Name.Occurrence (occNameFS, occNameString)
 import GHC.Data.Pair (Pair (..))
 import GHC.Types.SrcLoc (SrcSpan (..), isGoodSrcSpan)
@@ -123,7 +124,7 @@ import GHC.Core.Type
 import GHC.Core.Type (mkTvSubstPrs, substTy, coreView)
 import GHC.Core.Utils (exprType)
 import GHC.Core.TyCo.Rep (Coercion (..), TyLit (..), Type (..), scaledThing, mkTyVarTy)
-import GHC.Types.Unique (Uniquable (..), Unique, getKey)
+import GHC.Types.Unique (Uniquable (..), Unique, getKey, hasKey)
 import GHC.Types.Var
   (Id, TyVar, Var, VarBndr (..), idDetails, isTyVar, varName, varType,
    varUnique, idInfo, isGlobalId)
@@ -144,7 +145,7 @@ import qualified Clash.Core.Type             as C
 import qualified Clash.Core.Util             as C (undefinedTy, undefinedXPrims)
 import qualified Clash.Core.Var              as C
 import qualified Clash.Data.UniqMap          as C
-import           Clash.Driver.Types          (ClashOpts, HasClashOpts(..))
+import           Clash.Driver.Types          (ClashOpts(opt_keepCasts), HasClashOpts(..))
 import           Clash.Driver.Warning        (CanWarn(..), PendingWarning)
 import           Clash.Normalize.Primitives  as C
 import           Clash.Primitives.Types      hiding (name)
@@ -322,6 +323,19 @@ makeTyCon tc = tycon
           case tcRhsM of
             Just tcRhs -> do
               familyInst <- mkDataFamilyInst
+              keepCasts <- opt_keepCasts <$> view clashOpts
+              let
+                -- Class dictionaries and the evidence of type-level literals
+                -- are always transparent. When casts are dropped, so are all
+                -- other newtypes and @Signal@.
+                transparent = case tcRhs of
+                  C.NewTyCon {} ->
+                       isClassTyCon tc
+                    || C.isEvidenceNewTyCon tcName
+                    || not keepCasts
+                  C.DataTyCon {} ->
+                       not keepCasts
+                    && C.nameOcc tcName == "Clash.Signal.Internal.Signal"
               return
                 C.AlgTyCon
                 { C.tyConUniq   = C.nameUniq tcName
@@ -330,6 +344,7 @@ makeTyCon tc = tycon
                 , C.tyConArity  = tcArity
                 , C.algTcRhs    = tcRhs
                 , C.isClassTc   = isClassTyCon tc
+                , C.tyConTransparent = transparent
                 , C.tyConFamilyInst = familyInst
                 }
             Nothing -> return (C.PrimTyCon (C.nameUniq tcName) tcName tcKind tcArity)
@@ -388,6 +403,7 @@ makeTyCon tc = tycon
                 , C.tyConArity  = tcArity
                 , C.algTcRhs    = tcDc
                 , C.isClassTc   = isClassTyCon tc
+                , C.tyConTransparent = False
                 , C.tyConFamilyInst = Nothing
                 }
             _ -> error "impossible"
@@ -574,7 +590,7 @@ coreToTerm primMap unlocs = term
                                      (mkGHC2CoreEnv noSrcSpan emptyFamInstEnvs opts)
                                      emptyGHC2CoreState
         pendingWarnings <>= st ^. pendingWarnings
-        go nm args
+        if opt_keepCasts opts then go nm args else goWithoutCasts nm args
       | otherwise
       = term' e
       where
@@ -674,6 +690,36 @@ coreToTerm primMap unlocs = term
           = C.Tick <$> (C.Attributes <$> coreToType nTy <*> term attrs) <*> term x
         go _ _ = term' e
 
+        -- Saturated applications of the combinators on @Signal@ are the
+        -- application of their function argument to their signal argument,
+        -- or their signal argument. See Note [Dropping casts].
+        goWithoutCasts "Clash.Signal.Internal.mapSignal#"  args
+          | length args == 5
+          = term (App (args!!3) (args!!4))
+        goWithoutCasts "Clash.Signal.Internal.signal#"     args
+          | length args == 3
+          = term (args!!2)
+        goWithoutCasts "Clash.Signal.Internal.appSignal#"  args
+          | length args == 5
+          = term (App (args!!3) (args!!4))
+        goWithoutCasts "Clash.Signal.Internal.joinSignal#" args
+          | length args == 3
+          = term (args!!2)
+        goWithoutCasts "Clash.Signal.Bundle.vecBundle#"    args
+          | length args == 4
+          = term (args!!3)
+        goWithoutCasts nm args
+          | Just n <- parseBundle "bundle" nm
+            -- length args = domain tyvar + signal arg + number of type vars
+          , length args == 2 + n
+          = term (last args)
+        goWithoutCasts nm args
+          | Just n <- parseBundle "unbundle" nm
+            -- length args = domain tyvar + signal arg + number of type vars
+          , length args == 2 + n
+          = term (last args)
+        goWithoutCasts nm args = go nm args
+
     parseBundle :: Text -> Text -> Maybe Int
     parseBundle fNm nm0 = do
       nm1 <- Text.stripPrefix ("Clash.Signal.Bundle." <> fNm) nm0
@@ -764,12 +810,22 @@ coreToTerm primMap unlocs = term
     -- they carry no information in Clash's type language.
     term' (Cast e co) = do
       let (Pair ty1 ty2) = coercionKind co
-      ty1C <- coreToType ty1
-      ty2C <- coreToType ty2
-      e1 <- term e
-      if ty1C == ty2C
-        then return e1
-        else return (C.Cast e1 ty1C ty2C)
+      keepCasts <- opt_keepCasts <$> view clashOpts
+      if keepCasts then do
+        ty1C <- coreToType ty1
+        ty2C <- coreToType ty2
+        e1 <- term e
+        if ty1C == ty2C
+          then return e1
+          else return (C.Cast e1 ty1C ty2C)
+      else do
+        -- See Note [Dropping casts]
+        hasPrimCoM <- hasPrimCo co
+        sizedCast <- isSizedCast ty1 ty2
+        case hasPrimCoM of
+          Just _ | sizedCast
+            -> C.Cast <$> term e <*> coreToType ty1 <*> coreToType ty2
+          _ -> term e
     term' (Tick (SourceNote rsp _) e) =
       C.Tick (C.SrcSpan (RealSrcSpan rsp GHC.Nothing)) <$>
              addUsefull (RealSrcSpan rsp GHC.Nothing) (term e)
@@ -790,6 +846,9 @@ coreToTerm primMap unlocs = term
     lookupPrim nm = extractPrim <$> HashMap.lookup nm primMap
 
     var x = do
+        keepCasts <- opt_keepCasts <$> view clashOpts
+        let -- See Note [Dropping casts]
+            pick withCasts withoutCasts = if keepCasts then withCasts else withoutCasts
         xPrim <- if isGlobalId x then coreToPrimVar x else coreToVar x
         let xNameS = C.nameOcc xPrim
         xType  <- coreToVarType x
@@ -811,14 +870,22 @@ coreToTerm primMap unlocs = term
               else C.Data <$> coreToDataCon dc
           Nothing -> case lookupPrim xNameS of
             Just (Just (Primitive f wi _))
-              | Just n <- parseBundle "bundle" f        -> return (bundleUnbundleTerm (n+1) xType)
-              | Just n <- parseBundle "unbundle" f      -> return (bundleUnbundleTerm (n+1) xType)
-              | f == "Clash.Signal.Internal.mapSignal#" -> return (mapSignalTerm xType)
-              | f == "Clash.Signal.Internal.signal#"    -> return (signalTerm xType)
-              | f == "Clash.Signal.Internal.appSignal#" -> return (appSignalTerm xType)
-              | f == "Clash.Signal.Internal.traverse#"  -> return (traverseTerm xType)
-              | f == "Clash.Signal.Internal.joinSignal#" -> return (joinTerm xType)
-              | f == "Clash.Signal.Bundle.vecBundle#"   -> return (vecUnwrapTerm xType)
+              | Just n <- parseBundle "bundle" f
+              -> return (pick bundleUnbundleTerm bundleUnbundleTermWithoutCasts (n+1) xType)
+              | Just n <- parseBundle "unbundle" f
+              -> return (pick bundleUnbundleTerm bundleUnbundleTermWithoutCasts (n+1) xType)
+              | f == "Clash.Signal.Internal.mapSignal#"
+              -> return (pick mapSignalTerm mapSignalTermWithoutCasts xType)
+              | f == "Clash.Signal.Internal.signal#"
+              -> return (pick signalTerm signalTermWithoutCasts xType)
+              | f == "Clash.Signal.Internal.appSignal#"
+              -> return (pick appSignalTerm appSignalTermWithoutCasts xType)
+              | f == "Clash.Signal.Internal.traverse#"
+              -> return (pick traverseTerm traverseTermWithoutCasts xType)
+              | f == "Clash.Signal.Internal.joinSignal#"
+              -> return (pick joinTerm joinTermWithoutCasts xType)
+              | f == "Clash.Signal.Bundle.vecBundle#"
+              -> return (pick vecUnwrapTerm vecUnwrapTermWithoutCasts xType)
               | f == showt '($)                           -> return (dollarTerm xType)
               | f == showt 'GHC.Stack.withFrozenCallStack -> return (withFrozenCallStackTerm xType)
               | f == showt 'GHC.Magic.noinline            -> return (idTerm xType)
@@ -1809,3 +1876,214 @@ isDataConWrapId :: Id -> Bool
 isDataConWrapId v = case idDetails v of
   DataConWrapId {} -> True
   _                -> False
+
+{- Note [Dropping casts]
+~~~~~~~~~~~~~~~~~~~~~~~~
+With @-fclash-no-keep-casts@, Clash translates GHC Core like Clash 1.10 and
+older did: it only keeps the casts between the sized number types and
+'Integer' or 'Natural', and it translates the combinators on @Signal@ to terms
+without casts. To make the result type check as far as it did, 'makeTyCon'
+marks all newtypes and @Signal@ as transparent. The definitions below are only
+used for that.
+-}
+
+isSizedCast :: Type -> Type -> C2C Bool
+isSizedCast (TyConApp tc1 _) (TyConApp tc2 _) = do
+  tc1Nm <- qualifiedNameString (tyConName tc1)
+  tc2Nm <- qualifiedNameString (tyConName tc2)
+  return
+    (or [tc1 `hasKey` integerTyConKey &&
+          or [tc2Nm == "Clash.Sized.Internal.Signed.Signed"
+             ,tc2Nm == "Clash.Sized.Internal.Index.Index"]
+        ,tc2 `hasKey` integerTyConKey &&
+          or [tc1Nm == "Clash.Sized.Internal.Signed.Signed"
+             ,tc1Nm == "Clash.Sized.Internal.Index.Index"]
+        ,tc1 `hasKey` naturalTyConKey &&
+          tc2Nm == "Clash.Sized.Internal.Unsigned.Unsigned"
+        ,tc2 `hasKey` naturalTyConKey &&
+          tc1Nm == "Clash.Sized.Internal.Unsigned.Unsigned"
+        ])
+isSizedCast _ _ = return False
+
+hasPrimCo :: Coercion -> C2C (Maybe Type)
+hasPrimCo (TyConAppCo _ _ coers) = do
+  tcs <- catMaybes <$> mapM hasPrimCo coers
+  return (listToMaybe tcs)
+
+hasPrimCo (AppCo co1 co2) = do
+  tc1M <- hasPrimCo co1
+  case tc1M of
+    Just _ -> return tc1M
+    _ -> hasPrimCo co2
+#if MIN_VERSION_ghc(9,10,0)
+hasPrimCo (ForAllCo {fco_body = co}) = hasPrimCo co
+#else
+hasPrimCo (ForAllCo _ _ co) = hasPrimCo co
+#endif
+
+#if !MIN_VERSION_ghc(9,12,0)
+hasPrimCo co@(AxiomInstCo _ _ coers) = do
+    let (Pair ty1 _) = coercionKind co
+    ty1PM <- isPrimTc ty1
+    if ty1PM
+       then return (Just ty1)
+       else do
+         tcs <- catMaybes <$> mapM hasPrimCo coers
+         return (listToMaybe tcs)
+  where
+    isPrimTc (TyConApp tc _) = do
+      tcNm <- qualifiedNameString (tyConName tc)
+      return (tcNm `elem` ["Clash.Sized.Internal.BitVector.Bit"
+                          ,"Clash.Sized.Internal.BitVector.BitVector"
+                          ,"Clash.Sized.Internal.Index.Index"
+                          ,"Clash.Sized.Internal.Signed.Signed"
+                          ,"Clash.Sized.Internal.Unsigned.Unsigned"
+                          ])
+    isPrimTc _ = return False
+#endif
+
+hasPrimCo (SymCo co) = hasPrimCo co
+
+hasPrimCo (TransCo co1 co2) = do
+  tc1M <- hasPrimCo co1
+  case tc1M of
+    Just _ -> return tc1M
+    _ -> hasPrimCo co2
+
+#if MIN_VERSION_ghc(9,12,0)
+hasPrimCo (AxiomCo _ coers) = do
+#else
+hasPrimCo (AxiomRuleCo _ coers) = do
+#endif
+  tcs <- catMaybes <$> mapM hasPrimCo coers
+  return (listToMaybe tcs)
+
+hasPrimCo (SelCo _ co) = hasPrimCo co
+hasPrimCo (LRCo _ co)   = hasPrimCo co
+hasPrimCo (InstCo co _) = hasPrimCo co
+hasPrimCo (SubCo co)    = hasPrimCo co
+
+hasPrimCo (Refl {}) = return Nothing
+hasPrimCo (GRefl {}) = return Nothing
+hasPrimCo (FunCo {}) = return Nothing
+hasPrimCo (CoVarCo {}) = return Nothing
+hasPrimCo (UnivCo {}) = return Nothing
+hasPrimCo (KindCo {}) = return Nothing
+hasPrimCo (HoleCo {}) = return Nothing
+
+bundleUnbundleTermWithoutCasts :: Int -> C.Type -> C.Term
+bundleUnbundleTermWithoutCasts nTyVarsExpected = go []
+ where
+  go :: [C.TyVar] -> C.Type -> C.Term
+  go tvs (C.ForAllTy tv typ) = go (tv:tvs) typ
+  go tvs (C.tyView -> C.FunTy argTy _resTy) =
+    if length tvs /= nTyVarsExpected then
+      -- Internal error: should never happen unless we change the type of
+      -- bundle / unbundle.
+      error $ $(curLoc) ++ show (length tvs) ++ " vs " ++ show nTyVarsExpected
+    else
+      let sigName = C.mkLocalId argTy (C.mkUnsafeSystemName "c$s" 0) in
+      foldr C.TyLam (C.Lam sigName (C.Var sigName)) (reverse tvs)
+  go tvs ty = error $ $(curLoc) ++ show ty ++ " " ++ show tvs
+
+mapSignalTermWithoutCasts :: C.Type
+              -> C.Term
+mapSignalTermWithoutCasts (C.ForAllTy aTV (C.ForAllTy bTV (C.ForAllTy clkTV funTy)))
+  | (C.FunTy _ funTy'') <- C.tyView funTy
+  , (C.FunTy aTy bTy)   <- C.tyView funTy''
+  = let
+      fName = C.mkUnsafeSystemName "f" 0
+      xName = C.mkUnsafeSystemName "x" 1
+      fTy   = C.mkFunTy aTy bTy
+      fId   = C.mkLocalId fTy fName
+      xId   = C.mkLocalId aTy xName
+    in
+      C.TyLam aTV (
+      C.TyLam bTV (
+      C.TyLam clkTV (
+      C.Lam   fId (
+      C.Lam   xId (
+      C.App (C.Var fId) (C.Var xId))))))
+
+mapSignalTermWithoutCasts ty = error $ $(curLoc) ++ show ty
+
+signalTermWithoutCasts :: C.Type
+           -> C.Term
+signalTermWithoutCasts (C.ForAllTy aTV (C.ForAllTy domTV funTy))
+  | (C.FunTy _ saTy) <- C.tyView funTy
+  = let
+      xName = C.mkUnsafeSystemName "x" 0
+      xId   = C.mkLocalId saTy xName
+    in
+      C.TyLam aTV (
+      C.TyLam domTV (
+      C.Lam   xId (
+      C.Var   xId)))
+
+signalTermWithoutCasts ty = error $ $(curLoc) ++ show ty
+
+appSignalTermWithoutCasts :: C.Type
+              -> C.Term
+appSignalTermWithoutCasts (C.ForAllTy domTV (C.ForAllTy aTV (C.ForAllTy bTV funTy)))
+  | (C.FunTy _ funTy'') <- C.tyView funTy
+  , (C.FunTy saTy sbTy) <- C.tyView funTy''
+  = let
+      fName = C.mkUnsafeSystemName "f" 0
+      xName = C.mkUnsafeSystemName "x" 1
+      fTy   = C.mkFunTy saTy sbTy
+      fId   = C.mkLocalId fTy fName
+      xId   = C.mkLocalId saTy xName
+    in
+      C.TyLam domTV (
+      C.TyLam aTV (
+      C.TyLam bTV (
+      C.Lam   fId (
+      C.Lam   xId (
+      C.App (C.Var fId) (C.Var xId))))))
+
+appSignalTermWithoutCasts ty = error $ $(curLoc) ++ show ty
+
+vecUnwrapTermWithoutCasts :: C.Type
+              -> C.Term
+vecUnwrapTermWithoutCasts (C.ForAllTy tTV (C.ForAllTy nTV (C.ForAllTy aTV funTy)))
+  | (C.FunTy _ vsTy) <- C.tyView funTy
+  = let
+        vsName = C.mkUnsafeSystemName "vs" 0
+        vsId   = C.mkLocalId vsTy vsName
+    in
+        C.TyLam tTV (
+        C.TyLam nTV (
+        C.TyLam aTV (
+        C.Lam   vsId (
+        C.Var vsId))))
+
+vecUnwrapTermWithoutCasts ty = error $ $(curLoc) ++ show ty
+
+traverseTermWithoutCasts :: C.Type
+             -> C.Term
+traverseTermWithoutCasts (C.ForAllTy fTV (C.ForAllTy aTV (C.ForAllTy bTV (C.ForAllTy domTV funTy))))
+    | (C.FunTy dictTy funTy1) <- C.tyView funTy
+    , (C.FunTy gTy    funTy2) <- C.tyView funTy1
+    , (C.FunTy xTy    _)      <- C.tyView funTy2
+    = let
+        dictName = C.mkUnsafeSystemName "dict" 0
+        gName    = C.mkUnsafeSystemName "g" 1
+        xName    = C.mkUnsafeSystemName "x" 2
+        dictId   = C.mkLocalId dictTy dictName
+        gId      = C.mkLocalId gTy gName
+        xId      = C.mkLocalId xTy xName
+      in
+        C.TyLam fTV (
+        C.TyLam aTV (
+        C.TyLam bTV (
+        C.TyLam domTV (
+        C.Lam   dictId (
+        C.Lam   gId (
+        C.Lam   xId (
+        C.App (C.Var gId) (C.Var xId))))))))
+
+traverseTermWithoutCasts ty = error $ $(curLoc) ++ show ty
+
+joinTermWithoutCasts :: C.Type -> C.Term
+joinTermWithoutCasts ty@(C.ForAllTy {}) = signalTermWithoutCasts ty
+joinTermWithoutCasts ty = error $ $(curLoc) ++ show ty

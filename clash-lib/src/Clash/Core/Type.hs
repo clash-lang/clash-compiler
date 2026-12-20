@@ -224,13 +224,15 @@ tyView tOrig = case tOrig of
   go args t1              = (t1,args)
 
 -- | A view on types in which type functions are evaluated to WHNF (when
--- possible).
+-- possible), and type constructors that are marked as transparent
+-- ('tyConTransparent') are looked through.
 --
--- Newtypes, 'Signal', and the BiSignal types are *not* transparent: the
--- GHC-to-Clash translation keeps all casts, so the corresponding type
--- equalities are carried by casts at the term level. See
--- Note [Casting signals] in Clash.GHC.GHC2Core. Use 'repView' when you care
--- about the *representation* of a type instead.
+-- Class dictionaries and the evidence of type-level literals are always
+-- transparent. Other newtypes and 'Signal' are only transparent when casts
+-- are dropped (@-fclash-no-keep-casts@). When casts are kept, the equality
+-- of a newtype and its representation is carried by casts at the term level,
+-- see Note [Casting signals] in Clash.GHC.GHC2Core. Use 'repView' when you
+-- care about the *representation* of a type instead.
 --
 -- Strips away ALL layers. If no layers are found it returns the given type.
 coreView :: TyConMap -> Type -> Type
@@ -244,12 +246,23 @@ coreView1 :: TyConMap -> Type -> Maybe Type
 coreView1 tcMap ty = case tyView ty of
   TyConApp tcNm args
     -> case UniqMap.find tcNm tcMap of
-         AlgTyCon {algTcRhs = (NewTyCon _ nt), isClassTc}
-           | isClassTc || isEvidenceNewTyCon tcNm
+         AlgTyCon {algTcRhs = (NewTyCon _ nt), tyConTransparent = True}
            -> newTyConInstRhs nt args
+         tc@AlgTyCon {algTcRhs = DataTyCon {}, tyConTransparent = True}
+           | Just elTy <- lastTyArg tc args
+           -> Just elTy
          _ -> reduceTypeFamily tcMap ty
   OtherType (AnnType _ ty') -> coreView1 tcMap ty'
   _ -> Nothing
+
+-- | The last type argument of a saturated application of a type constructor
+lastTyArg :: TyCon -> [Type] -> Maybe Type
+lastTyArg tc args
+  | length args == tyConArity tc
+  , elTy:_ <- reverse args
+  = Just elTy
+  | otherwise
+  = Nothing
 
 -- | Constraint-evidence newtypes that remain transparent, like class
 -- dictionaries. They never reach the HDL: they are eliminated at compile
@@ -269,8 +282,8 @@ isEvidenceNewTyCon tcNm =
     , "GHC.TypeLits.KnownNat.SBool"
     ]
 
--- | A view on types in which newtypes are transparent and type functions are
--- evaluated to WHNF (when possible).
+-- | A view on types in which all newtypes are transparent, on top of what
+-- 'coreView' looks through.
 --
 -- Only use this view when you care about the *representation* of a type,
 -- e.g. when translating to HDL types; use 'coreView' in type-system context.
@@ -301,6 +314,9 @@ repView1 tcMap ty = case tyView ty of
     -> case UniqMap.find tcNm tcMap of
          AlgTyCon {algTcRhs = (NewTyCon _ nt)}
            -> newTyConInstRhs nt args
+         tc@AlgTyCon {algTcRhs = DataTyCon {}, tyConTransparent = True}
+           | Just elTy <- lastTyArg tc args
+           -> Just elTy
          _ -> reduceTypeFamily tcMap ty
   OtherType (AnnType _ ty') -> repView1 tcMap ty'
   _ -> Nothing
@@ -805,11 +821,29 @@ isIntegerTy :: Type -> Bool
 isIntegerTy (ConstTy (TyCon nm)) = nameUniq nm == fromGhcUnique integerTyConKey
 isIntegerTy _ = False
 
--- | Normalize a type, looking through Signals and newtypes
+-- | Normalize a type, looking through newtypes
 --
--- For example: @Signal a (Vec (6-1) (Unsigned (3+1)))@ normalizes to @Vec 5 (Unsigned 4)@
+-- For example: @Vec (6-1) (Unsigned (3+1))@ normalizes to @Vec 5 (Unsigned 4)@
 normalizeType :: TyConMap -> Type -> Type
-normalizeType tcMap = go
+normalizeType = normalizeTypeWith (const True)
+
+-- | Like 'normalizeType', but only looks through the newtypes that 'coreView'
+-- looks through.
+--
+-- This is the type equality underlying the cast-equality oracle
+-- ('Clash.Core.Util.castEqType'): the equality of other newtypes and their
+-- representation is carried by casts at the term level, so they must not be
+-- equated at the type level.
+normalizeFamilies :: TyConMap -> Type -> Type
+normalizeFamilies = normalizeTypeWith transparent
+ where
+  transparent AlgTyCon{tyConTransparent = t} = t
+  transparent _ = False
+
+-- | Reduce the type families in a type, and unwrap the newtypes that the
+-- given predicate selects.
+normalizeTypeWith :: (TyCon -> Bool) -> TyConMap -> Type -> Type
+normalizeTypeWith unwrap tcMap = go
   where
   go ty = case tyView ty of
     TyConApp tcNm args
@@ -827,7 +861,8 @@ normalizeType tcMap = go
           -- See Note [Data family representations].
           AlgTyCon{algTcRhs = NewTyCon{}, tyConFamilyInst = Just _}
              -> mkTyConApp tcNm (map go args)
-          AlgTyCon {algTcRhs = (NewTyCon _ nt)}
+          tc@AlgTyCon {algTcRhs = (NewTyCon _ nt)}
+             | unwrap tc
              -> case newTyConInstRhs nt args of
                   Just ty' -> go ty'
                   Nothing  -> ty
@@ -844,35 +879,6 @@ normalizeType tcMap = go
                -- it encounters in one traversal.
                Just ty'' -> go ty''
                Nothing  -> ty'
-    FunTy ty1 ty2 -> mkFunTy (go ty1) (go ty2)
-    OtherType (ForAllTy tyvar ty')
-      -> ForAllTy tyvar (go ty')
-    _ -> ty
-
--- | Like 'normalizeType', but keeps newtypes: it only reduces the type
--- families in a type, everywhere.
---
--- This is the type equality underlying the cast-equality oracle
--- ('Clash.Core.Util.castEqType'): newtype equalities are carried by casts
--- at the term level and must therefore not be equated at the type level.
-normalizeFamilies :: TyConMap -> Type -> Type
-normalizeFamilies tcMap = go
-  where
-  go ty = case tyView ty of
-    TyConApp tcNm args
-      -- Constraint-evidence newtypes remain transparent; see 'coreView1'.
-      | AlgTyCon {algTcRhs = (NewTyCon _ nt), isClassTc}
-          <- UniqMap.find tcNm tcMap
-      , isClassTc || isEvidenceNewTyCon tcNm
-      -> case newTyConInstRhs nt args of
-           Just ty' -> go ty'
-           Nothing  -> ty
-      | otherwise
-      -> let args' = map go args
-             ty' = mkTyConApp tcNm args'
-         in case reduceTypeFamily tcMap ty' of
-              Just ty'' -> go ty''
-              Nothing  -> ty'
     FunTy ty1 ty2 -> mkFunTy (go ty1) (go ty2)
     OtherType (ForAllTy tyvar ty')
       -> ForAllTy tyvar (go ty')

@@ -40,7 +40,7 @@ import Clash.Normalize.Types (NormalizeSession)
 import Clash.Rewrite.StrategyDSL
   (Transformation, onApp, onCast, onLet, toTransformation)
 import Clash.Rewrite.Types
-  (TransformContext(..), bindings, curFun, tcCache, workFreeBinders)
+  (TransformContext(..), bindings, curFun, keepCasts, tcCache, workFreeBinders)
 import Clash.Rewrite.Util
   ( changed, isRepresentationPreservingCast, isUntranslatableType, mkArgName
   , mkDerivedName, mkTmBinderFor)
@@ -81,6 +81,8 @@ argCastSpecWorker ctx@(TransformContext is0 _) node f (collectTicks -> (Cast e' 
  , (Var g, gArgs) <- collectArgs f
  , isGlobalId g = do
   tcm <- Lens.view tcCache
+  keep <- Lens.view keepCasts
+  if not keep then specialize ctx node else do
   -- A cast is left alone when 'elimCastCast' drops it or when netlist
   -- generation ignores it. Specializing on it would create a copy of the
   -- function for every combination of casts on its arguments.
@@ -216,7 +218,8 @@ splitCastWorkWorker ctx@(TransformContext is0 _) node bind body = do
     Cast e0 ty1 ty2 -> do
       -- Netlist generation ignores a cast between types with the same
       -- representation, so the cast can stay where it is.
-      noop <- isRepresentationPreservingCast ty1 ty2
+      keep <- Lens.view keepCasts
+      noop <- if keep then isRepresentationPreservingCast ty1 ty2 else pure False
       if noop then return [x] else do
       tcm <- Lens.view tcCache
       nm' <- mkTmBinderFor isN tcm (mkDerivedName ctx (nameOcc $ varName nm)) e0

@@ -29,6 +29,7 @@ tests = testGroup "Clash.Tests.Core.Type"
     , tyConArity = 0
     , algTcRhs = DataTyCon []
     , isClassTc = False
+    , tyConTransparent = False
     , tyConFamilyInst = Just ([], familyAt intTy)
     }
 

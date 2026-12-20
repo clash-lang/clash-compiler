@@ -100,8 +100,8 @@ import qualified Clash.Normalize.Primitives as NP (undefined, undefinedX)
 import Clash.Normalize.Types (NormalizeSession)
 import Clash.Rewrite.StrategyDSL (Transformation, onCase, toTransformation)
 import Clash.Rewrite.Types
-  ( TransformContext(..), bindings, curFun, customReprs, debugOpts, tcCache
-  , typeTranslator, workFreeBinders)
+  ( TransformContext(..), bindings, curFun, customReprs, debugOpts, keepCasts
+  , tcCache, typeTranslator, workFreeBinders)
 import Clash.Rewrite.Util
   (changed, isFromInt, isUntranslatableType, runWithHWTypeCache, whnfRW)
 import Clash.Rewrite.WorkFree
@@ -408,7 +408,8 @@ caseCon' ctx@(TransformContext is0 _) e subj ty alts = do
   -- reduce it to WHNF first; the evaluator pushes casts too.
   (Cast {}, _, _)
     | Just (fun, args1, castM, ticks1) <- squashCollectApp tcm is0 subj
-    -> case (fun, castM) of
+    -> Lens.view keepCasts >>= \keep -> if not keep then caseOneAlt e else
+       case (fun, castM) of
          (_, Nothing) ->
            changed =<< caseConOn ctx (mkApps (mkTicks fun ticks1) args1) ty alts
          (Data dc, Just co)

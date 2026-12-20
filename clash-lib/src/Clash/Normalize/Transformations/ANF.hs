@@ -48,7 +48,7 @@ import Clash.Core.Subst (deshadowLetExpr, freshenTm)
 import Clash.Core.Term
   ( Alt, CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
   , collectArgs, collectTicks, mkTicks, partitionTicks, stripTicks)
-import Clash.Core.TermInfo (isCon, isLocalVarCast, isPrim, isVar)
+import Clash.Core.TermInfo (isCon, isLocalVar, isLocalVarCast, isPrim, isVar)
 import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Type (Type, TypeView(..), coreView, repView, tyView)
 import Clash.Core.Util (mkSelectorCase)
@@ -62,7 +62,7 @@ import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Rewrite.Combinators (bottomupR)
 import Clash.Rewrite.StrategyDSL (Transformation, onApp, toTransformation)
 import Clash.Rewrite.Types
-  (Transform, TransformContext(..), tcCache)
+  (Transform, TransformContext(..), keepCasts, tcCache)
 import Clash.Rewrite.Util
   (changed, isUntranslatable, mkAltName, mkArgName, mkDerivedName, mkTmBinderFor)
 import Clash.Rewrite.WorkFree (isConstant, isConstantNotClockReset)
@@ -271,6 +271,13 @@ isStateTokenTy tcm ty = case tyView (coreView tcm ty) of
 --
 -- 3. IO actions, the translation of IO actions to sequential HDL constructs
 --    depends on IO actions to be propagated down as far as possible.
+-- | Is a term a local variable? When casts are kept, a cast of a local
+-- variable counts as one too.
+workFreeVariable :: NormalizeSession (Term -> Bool)
+workFreeVariable = do
+  keep <- Lens.view keepCasts
+  pure (if keep then isLocalVarCast else isLocalVar)
+
 collectANF :: HasCallStack => NormRewriteW
 collectANF ctx e@(App appf arg)
   | (conVarPrim, args) <- collectArgs e
@@ -278,7 +285,8 @@ collectANF ctx e@(App appf arg)
   = do
     tcm <- Lens.view tcCache
     untranslatable <- lift (isUntranslatable False arg)
-    let localVar   = isLocalVarCast arg
+    isVariable <- lift workFreeVariable
+    let localVar   = isVariable arg
         constantNoCR = isConstantNotClockReset tcm arg
     -- See Note [ANF no let-bind]
     case (untranslatable,localVar || constantNoCR, isSimBind conVarPrim,arg) of
@@ -302,7 +310,8 @@ collectANF _ (Letrec binds body) = do
   tcm <- Lens.view tcCache
   let isSimIO = isSimIOTy tcm (inferCoreTypeOf tcm body)
   untranslatable <- lift (isUntranslatable False body)
-  let localVar = isLocalVarCast body
+  isVariable <- lift workFreeVariable
+  let localVar = isVariable body
   -- See Note [ANF no let-bind]
   if localVar || untranslatable || isSimIO
     then do
@@ -337,7 +346,8 @@ collectANF _ e@(Case _ _ [(DataPat dc _ _,_)])
   | nameOcc (dcName dc) == Text.showt '(:-) = return e
 
 collectANF ctx (Case subj ty alts) = do
-    let localVar = isLocalVarCast subj
+    isVariable <- lift workFreeVariable
+    let localVar = isVariable subj
     let isConstantSubj = isConstant subj
 
     (subj',subjBinders) <- if localVar || isConstantSubj
@@ -365,7 +375,8 @@ collectANF ctx (Case subj ty alts) = do
   where
     doAlt :: Bool -> Term -> Alt -> StateT ([LetBinding],InScopeSet) NormalizeSession Alt
     doAlt isSimIOAlt subj' alt@(DataPat dc exts xs,altExpr) | not (bindsExistentials exts xs) = do
-      let lv = isLocalVarCast altExpr
+      isVariable <- lift workFreeVariable
+      let lv = isVariable altExpr
       patSels <- Monad.zipWithM (doPatBndr subj' dc) xs [0..]
       let altExprIsConstant = isConstant altExpr
       let usesXs (Var n) = any (== n) xs
@@ -388,7 +399,8 @@ collectANF ctx (Case subj ty alts) = do
           return (DataPat dc exts xs,Var altId)
     doAlt _ _ alt@(DataPat {}, _) = return alt
     doAlt isSimIOAlt _ alt@(pat,altExpr) = do
-      let lv = isLocalVarCast altExpr
+      isVariable <- lift workFreeVariable
+      let lv = isVariable altExpr
       let altExprIsConstant = isConstant altExpr
       -- See [ANF no let-bind]
       if isSimIOAlt || lv || altExprIsConstant

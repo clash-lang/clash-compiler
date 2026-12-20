@@ -143,8 +143,8 @@ listToLets xs body = foldr go body (sccLetBindings xs)
 --
 -- 'castEqType' is that single equality. It equates types up to
 -- alpha-equivalence modulo 'normalizeFamilies', i.e. type families are
--- reduced, but newtypes and 'Signal' are kept: those equalities are carried
--- by casts at the term level.
+-- reduced, but the newtypes that 'coreView' doesn't look through are kept:
+-- those equalities are carried by casts at the term level.
 castEqType :: TyConMap -> Type -> Type -> Bool
 castEqType tcm = go
  where
@@ -168,12 +168,12 @@ castEqType tcm = go
     _ -> normalizeFamilies tcm ty1 == normalizeFamilies tcm ty2
 
   -- A head 'normalizeFamilies' cannot rewrite: not a type family
-  -- ('FunTyCon'), and not a class or constraint-evidence newtype. Keep in
-  -- sync with 'normalizeFamilies'.
+  -- ('FunTyCon'), and not a transparent newtype. Keep in sync with
+  -- 'normalizeFamilies'.
   inert tc = case UniqMap.lookup tc tcm of
     Just (FunTyCon {}) -> False
-    Just (AlgTyCon {algTcRhs = NewTyCon {}, isClassTc}) ->
-      not (isClassTc || isEvidenceNewTyCon tc)
+    Just (AlgTyCon {algTcRhs = NewTyCon {}, tyConTransparent}) ->
+      not tyConTransparent
     Just _ -> True
     Nothing -> False
 

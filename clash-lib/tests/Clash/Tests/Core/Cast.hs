@@ -49,6 +49,7 @@ pairTc = AlgTyCon
   , tyConArity = 2
   , algTcRhs = DataTyCon [pairDc]
   , isClassTc = False
+  , tyConTransparent = False
   , tyConFamilyInst = Nothing
   }
  where

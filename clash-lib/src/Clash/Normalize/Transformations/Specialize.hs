@@ -41,7 +41,7 @@ import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad.Extra (orM)
 import qualified Control.Monad.Writer as Writer (listen)
-import Data.Bifunctor (first)
+import Data.Bifunctor (bimap, first)
 import Data.Coerce (coerce)
 import qualified Data.Either as Either
 import Data.Functor.Const (Const(..))
@@ -95,11 +95,11 @@ import Clash.Rewrite.StrategyDSL
   , toTransformation
   )
 import Clash.Rewrite.Types
-  ( TransformContext(..), bindings, censor, curFun, extra, tcCache
+  ( TransformContext(..), bindings, censor, curFun, extra, keepCasts, tcCache
   , workFreeBinders, debugOpts, topEntities, specializationLimit)
 import Clash.Rewrite.Util
   ( mkBinderFor, mkDerivedName, mkFunction, mkTmBinderFor, setChanged, changed
-  , isUntranslatableType, whnfRW)
+  , isUntranslatableType, normalizeTermTypes, normalizeId, whnfRW)
 import Clash.Rewrite.WorkFree (isWorkFree)
 import Clash.Normalize.Types
   ( NormRewrite, NormalizeSession, specialisationCache, specialisationHistory)
@@ -266,11 +266,20 @@ appPropWorker ctx@(TransformContext is _) node = case node of
     setChanged
     go is0 e args (sp:ticks)
 
+  -- Casts are only pushed past arguments when all casts are kept
+  go is0 fun@(Cast {}) args@(_:_) ticks = do
+    keep <- Lens.view keepCasts
+    if keep
+      then goCast is0 fun args ticks
+      else return (mkApps (mkTicks fun ticks) args)
+
+  go _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
+
   -- Merge back-to-back casts on the function part of an application; the
   -- push rules below can then push a single cast in one go, and inverse
   -- casts (e.g. from eta-expanding through a newtype of a function type)
   -- disappear.
-  go is0 (Cast (collectTicks -> (Cast e fromI toI, ticksI)) from to) args@(_:_) ticks = do
+  goCast is0 (Cast (collectTicks -> (Cast e fromI toI, ticksI)) from to) args@(_:_) ticks = do
     tcm <- Lens.view tcCache
     if castEqType tcm toI from
       then do
@@ -282,7 +291,7 @@ appPropWorker ctx@(TransformContext is _) node = case node of
   -- Push rule: move a cast between function types past a term argument
   --
   --   (e ▷ (a → b) ~ (a' → b')) x  ⇒  (e (x ▷ a' ~ a)) ▷ b ~ b'
-  go is0 (Cast e from to) (Left arg:args) ticks = do
+  goCast is0 (Cast e from to) (Left arg:args) ticks = do
     tcm <- Lens.view tcCache
     case (splitFunTy tcm from, splitFunTy tcm to) of
       (Just (argFrom, resFrom), Just (argTo, resTo)) -> do
@@ -296,7 +305,7 @@ appPropWorker ctx@(TransformContext is _) node = case node of
   -- TPush rule: move a cast between forall-types past a type argument
   --
   --   (e ▷ (∀tv.σ) ~ (∀tv'.σ')) @t  ⇒  (e @t) ▷ σ[tv:=t] ~ σ'[tv':=t]
-  go is0 (Cast e from to) (Right ty:args) ticks = do
+  goCast is0 (Cast e from to) (Right ty:args) ticks = do
     tcm <- Lens.view tcCache
     case (coreView tcm from, coreView tcm to) of
       (ForAllTy fromTv fromBody, ForAllTy toTv toBody)
@@ -310,7 +319,7 @@ appPropWorker ctx@(TransformContext is _) node = case node of
            ticks
       _ -> return (mkApps (mkTicks (Cast e from to) ticks) (Right ty:args))
 
-  go _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
+  goCast _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
 
   goAlt is0 args0 (p,e) = do
     let (tvs,ids) = patIds p
@@ -502,16 +511,21 @@ specialize' (TransformContext is0 _) e (Var f, args, ticks) specArgIn = do
         in  changed (mkApps (mkTicks (Var f{varType = newVarTy}) ticks) args)
   else do -- NondecreasingIndentation
 
-  -- NB: we do not normalize the types in the specialized-on argument: doing
-  -- so would rewrite one endpoint of the casts it contains (but not their
-  -- neighbors), making the casts in the specialized function misaligned.
-  let specArg = specArgIn
+  keep <- Lens.view keepCasts
+  -- When casts are kept, the types in the argument are not normalized: that
+  -- would rewrite one of the types of a cast, but not the types of the casts
+  -- next to it, after which they no longer line up.
+  let specArg
+        | keep = specArgIn
+        | otherwise = bimap (normalizeTermTypes tcm) (normalizeType tcm) specArgIn
       -- Create binders and variable references for free variables in 'specArg'
       -- (specBndrsIn,specVars) :: ([Either Id TyVar], [Either Term Type])
       (specBndrsIn,specVars) = specArgBndrsAndVars specArg
       argLen  = length args
       specBndrs :: [Either Id TyVar]
-      specBndrs = specBndrsIn
+      specBndrs
+        | keep = specBndrsIn
+        | otherwise = map (first (normalizeId tcm)) specBndrsIn
 
       -- See Note [ticks and specialization] and
       -- Note [bignum literals and specialization]
@@ -563,7 +577,7 @@ specialize' (TransformContext is0 _) e (Var f, args, ticks) specArgIn = do
               -- type and applied beyond its visible arity. Leave such terms
               -- alone: after 'typeSpec' has specialized away the type
               -- arguments, specializing on the term argument succeeds.
-              if Maybe.isNothing (applyTypeToArgsM tcm (coreTypeOf f) (argVars ++ [specArg]))
+              if keep && Maybe.isNothing (applyTypeToArgsM tcm (coreTypeOf f) (argVars ++ [specArg]))
               then do
                 traceIf (hasTransformationInfo AppliedTerm opts)
                   ("Not specializing " ++ showPpr (varName f) ++
@@ -614,8 +628,9 @@ specialize' (TransformContext is0 _) e (Var f, args, ticks) specArgIn = do
                     else return (varName f, inl, specArg)
                 _ -> return (varName f, inl, specArg)
               -- Create specialized functions
-              let (specArg1, specBndrs1) =
-                    keepParameterName (drop argLen existingNames) specArg' specBndrs
+              let (specArg1, specBndrs1)
+                    | keep = keepParameterName (drop argLen existingNames) specArg' specBndrs
+                    | otherwise = (specArg', specBndrs)
                   newBody = mkAbstraction (mkApps bodyTm (argVars ++ [specArg1])) (boundArgs ++ specBndrs1)
               newf <- mkFunction newName sp inl' newBody
               recordBinderOrigin newf f

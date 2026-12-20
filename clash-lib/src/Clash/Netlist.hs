@@ -453,9 +453,10 @@ mkDeclarations' declType bndr e0@(collectTicks -> (Cast e from to,ticks)) = do
 
 mkDeclarations' declType bndr (collectTicks -> (Var v,ticks)) = do
   hwTy <- unsafeCoreTypeToHWTypeM' $(curLoc) (coreTypeOf bndr)
+  keep <- opt_keepCasts <$> Lens.view clashOpts
   -- No signal is declared for zero-width results, so don't assign to it
   -- either.
-  if isVoid hwTy
+  if keep && isVoid hwTy
     then return []
     else withTicks ticks (mkFunApp declType (Id.unsafeFromCoreId bndr) v [])
 
