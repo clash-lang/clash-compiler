@@ -435,6 +435,7 @@ inlineCleanupWorker (TransformContext is0 _) node (bindToList -> binds) body = d
       -- inlining
       stripCasts = \case
         Cast e _ _ | keep -> stripCasts e
+        Tick _ e | keep -> stripCasts e
         e -> e
       (il,keepBinds) =
         List.partition (isInteresting stripCasts allOccs prims bodyFVs) bindsFvs
