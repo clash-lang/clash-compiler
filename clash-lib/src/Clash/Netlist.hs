@@ -67,7 +67,7 @@ import           Clash.Core.Term
    TickInfo (..), collectArgs, collectArgsTicks,
    collectTicks, mkApps, mkTicks, stripTicks)
 import qualified Clash.Core.Term                  as Core
-import           Clash.Core.TermInfo              (multiPrimInfo', splitMultiPrimArgs)
+import           Clash.Core.TermInfo              (isVar, multiPrimInfo', splitMultiPrimArgs)
 import           Clash.Core.Type
   (Type (..), coreView1, splitFunForallTy, splitRepFunForallTy)
 import           Clash.Core.TyCon                 (TyConMap)
@@ -447,9 +447,7 @@ mkDeclarations' declType bndr e0@(collectTicks -> (Cast e from to,ticks)) = do
   sameRepr <- castHasSameRepr from to
   if sameRepr
     then mkDeclarations' declType bndr (mkTicks e ticks)
-    else do
-      (_,sp) <- Lens.use curCompNm
-      throw (ClashException sp ($(curLoc) ++ "Not in normal form: cast between types with different HDL representations:\n\n" ++ showPpr e0) Nothing)
+    else mkDeclarationsApp declType bndr e0
 
 mkDeclarations' declType bndr (collectTicks -> (Var v,ticks)) = do
   hwTy <- unsafeCoreTypeToHWTypeM' $(curLoc) (coreTypeOf bndr)
@@ -474,7 +472,17 @@ mkDeclarations' _declType _bndr e@(collectTicks -> (Case _ _ [],_)) = do
 mkDeclarations' declType bndr (collectTicks -> (Case scrut altTy (alt:alts@(_:_)),ticks)) =
   withTicks ticks (mkSelection declType (CoreId bndr) scrut altTy (alt :| alts))
 
-mkDeclarations' declType bndr app = do
+mkDeclarations' declType bndr app = mkDeclarationsApp declType bndr app
+
+-- | Generate the declarations for a let-binder whose RHS is an application or
+-- a cast that reinterprets bits.
+mkDeclarationsApp
+  :: HasCallStack
+  => DeclarationType
+  -> Id
+  -> Term
+  -> NetlistMonad [Declaration]
+mkDeclarationsApp declType bndr app = do
   let (appF,args0,ticks) = collectArgsTicks app
       (args,tyArgs) = partitionEithers args0
   case appF of
@@ -927,7 +935,13 @@ mkExpr bbEasD declType bndr app =
       sameRepr <- castHasSameRepr from to
       if sameRepr
         then mkExpr bbEasD declType bndr (mkTicks e0 ticks)
-        else invalid "cast between types with different HDL representations"
+        else castReinterpretation from to >>= \case
+          -- Different types of the same size, as for an @unsafeCoerce@:
+          -- reinterpret the bits.
+          Just (fromHwTy, toHwTy) | isVar (stripTicks e0) -> do
+            (e1, decls) <- mkExpr bbEasD declType bndr (mkTicks e0 ticks)
+            return (FromBv Nothing toHwTy (ToBv Nothing fromHwTy e1), decls)
+          _ -> invalid "cast between types with different HDL representations"
     Core.Literal _ -> invalid "application of literal"
     Let _ _ -> invalid "application of let"
     TyApp _ _ -> invalid "application of type application"

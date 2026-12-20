@@ -511,6 +511,7 @@ runClashTest t3105Env = defaultMain
         [ runTest "AES" def{hdlSim=[]}
         , runTest "CoerceNewtypes" def
         , runTest "NewtypeFunctionInlined" def{hdlSim=[]}
+        , runTest "UnsafeCoerceSameSize" def{hdlTargets=[VHDL,Verilog]}
         , runTest "BangData" def{hdlSim=[]}
         , runTest "CaseOfErr" def{hdlTargets=[VHDL],hdlSim=[]}
         , runTest "Trace" def{hdlSim=[]}

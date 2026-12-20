@@ -251,6 +251,37 @@ castHasSameRepr from to = do
   toHwTyM <- coreTypeToHWTypeM' (stripAllAnnTypes to)
   pure (fromHwTyM == toHwTyM)
 
+-- | The HDL types of a cast between different types whose bits can be
+-- reinterpreted, as for an @unsafeCoerce@ between types of the same size.
+--
+-- Types with a custom bit representation are excluded: a cast between such a
+-- type and a newtype of it with another representation preserves the value,
+-- not the bits.
+castReinterpretation :: Type -> Type -> NetlistMonad (Maybe (HWType, HWType))
+castReinterpretation from to = do
+  fromHwTyM <- coreTypeToHWTypeM' (stripAllAnnTypes from)
+  toHwTyM <- coreTypeToHWTypeM' (stripAllAnnTypes to)
+  pure $ case (fromHwTyM, toHwTyM) of
+    (Just fromHwTy, Just toHwTy)
+      | typeSize fromHwTy == typeSize toHwTy
+      , typeSize fromHwTy > 0
+      , not (hasCustomRepresentation fromHwTy)
+      , not (hasCustomRepresentation toHwTy)
+      -> Just (fromHwTy, toHwTy)
+    _ -> Nothing
+ where
+  hasCustomRepresentation = \case
+    CustomSP {} -> True
+    CustomSum {} -> True
+    CustomProduct {} -> True
+    BiDirectional {} -> True
+    Product _ _ tys -> any hasCustomRepresentation tys
+    SP _ constructors -> any (any hasCustomRepresentation . snd) constructors
+    Vector _ ty -> hasCustomRepresentation ty
+    RTree _ ty -> hasCustomRepresentation ty
+    Annotated _ ty -> hasCustomRepresentation ty
+    _ -> False
+
 
 -- | Converts a Core type to a HWType within the NetlistMonad; 'Nothing' on failure
 coreTypeToHWTypeM
