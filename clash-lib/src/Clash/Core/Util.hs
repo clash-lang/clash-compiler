@@ -184,14 +184,18 @@ castEqType tcm = go
 -- | Smart constructor for 'Cast'. Drops casts that are refl under
 -- 'castEqType' and merges back-to-back casts.
 mkCast :: TyConMap -> Term -> Type -> Type -> Term
-mkCast tcm x from to
-  | castEqType tcm from to
+mkCast tcm = mkCastWith (castEqType tcm)
+
+-- | Like 'mkCast', but with the given type equality
+mkCastWith :: (Type -> Type -> Bool) -> Term -> Type -> Type -> Term
+mkCastWith eq x from to
+  | eq from to
   = x
-mkCast tcm (Tick i x) from to = Tick i (mkCast tcm x from to)
-mkCast tcm (Cast x from0 to0) from to
-  | castEqType tcm to0 from
-  = mkCast tcm x from0 to
-mkCast _ x from to = Cast x from to
+mkCastWith eq (Tick i x) from to = Tick i (mkCastWith eq x from to)
+mkCastWith eq (Cast x from0 to0) from to
+  | eq to0 from
+  = mkCastWith eq x from0 to
+mkCastWith _ x from to = Cast x from to
 
 -- | Squash an 'AppArg' stack such that all casts are floated outward, using
 -- the push rules from \"System FC with Explicit Kind Equality\"

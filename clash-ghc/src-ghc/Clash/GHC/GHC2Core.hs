@@ -142,7 +142,7 @@ import qualified Clash.Core.Term             as C
 import qualified Clash.Core.TyCon            as C
 import qualified Clash.Core.Subst            as C (aeqType)
 import qualified Clash.Core.Type             as C
-import qualified Clash.Core.Util             as C (undefinedTy, undefinedXPrims)
+import qualified Clash.Core.Util             as C (mkCastWith, undefinedTy, undefinedXPrims)
 import qualified Clash.Core.Var              as C
 import qualified Clash.Data.UniqMap          as C
 import           Clash.Driver.Types          (ClashOpts(opt_keepCasts), HasClashOpts(..))
@@ -1447,6 +1447,13 @@ bundleUnbundleTerm nTyVarsExpected = go []
       foldr C.TyLam (C.Lam sigName (C.Cast (C.Var sigName) argTy resTy)) (reverse tvs)
   go tvs ty = error $ $(curLoc) ++ show ty ++ " " ++ show tvs
 
+-- | Syntactic smart constructor for the casts of the Signal combinators:
+-- drops casts between alpha-equivalent types and merges (cancels)
+-- back-to-back casts. Only used for the pairwise-introduced Signal casts,
+-- whose types match syntactically when they meet; the full cast-equality
+-- oracle is not needed (nor available) during GHC-to-Clash translation.
+mkCastS :: C.Term -> C.Type -> C.Type -> C.Term
+mkCastS = C.mkCastWith C.aeqType
 
 -- | Given the type:
 --
@@ -1458,19 +1465,6 @@ bundleUnbundleTerm nTyVarsExpected = go []
 -- /\(a:*)./\(b:*)./\(clk:Clock).\(f : (Signal clk a -> Signal clk b)).
 -- \(x : Signal clk a).f x
 -- @
--- | Syntactic smart constructor for the casts of the Signal combinators:
--- drops casts between alpha-equivalent types and merges (cancels)
--- back-to-back casts. Only used for the pairwise-introduced Signal casts,
--- whose types match syntactically when they meet; the full cast-equality
--- oracle is not needed (nor available) during GHC-to-Clash translation.
-mkCastS :: C.Term -> C.Type -> C.Type -> C.Term
-mkCastS e from to
-  | C.aeqType from to = e
-mkCastS (C.Tick t e) from to = C.Tick t (mkCastS e from to)
-mkCastS (C.Cast e from0 to0) from to
-  | C.aeqType to0 from = mkCastS e from0 to
-mkCastS e from to = C.Cast e from to
-
 mapSignalTerm :: C.Type
               -> C.Term
 mapSignalTerm (C.ForAllTy aTV (C.ForAllTy bTV (C.ForAllTy clkTV funTy)))
