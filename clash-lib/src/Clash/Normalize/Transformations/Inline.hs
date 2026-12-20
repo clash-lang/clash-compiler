@@ -796,7 +796,10 @@ inlineCastNonRepWorker (TransformContext is0 _) e (collectArgsTicks -> (Var f, a
       newtypeRefl = isNewtypeHeaded tcm from
                  && isPolyFunCoreTy tcm from
                  && aeqType (normalizeType tcm from) (normalizeType tcm to)
-    case (nonRepFrom && not pushable && not (opaque && (signalCast || newtypeRefl)), bodyMaybe) of
+      -- An OPAQUE binder that returns a signal of functions can't be a
+      -- component by itself
+      funTarget = isPolyFunCoreTy tcm to
+    case (nonRepFrom && not pushable && not (opaque && ((signalCast && not funTarget) || newtypeRefl)), bodyMaybe) of
       (True, Just b)
         -- Worker/wrapper split: instead of inlining @f@'s body at every
         -- call site (which duplicates the body once per site and trips the
@@ -863,15 +866,24 @@ inlineCastNonRepWorker (TransformContext is0 _) e (collectArgsTicks -> (Var f, a
               w <- mkFunction
                      (appendToName (varName f) "_cast")
                      (bindingLoc b)
-                     NoUserInlinePrag
+                     (if opaque then bindingSpec b else NoUserInlinePrag)
                      newBody
               recordBinderOrigin w f
               (extra.specialisationCache) %= Map.insert key w
               changed (mkApps (mkTicks (Var w) ticks) tmArgs)
-      (True, Just b) -> inlinePath b
+      (True, Just b) -> do
+        isRec <- isRecursiveBndr f
+        inlineNonRecursive isRec b
       _ ->
         return e
   where
+    -- A recursive binder is only unrolled where its result is demanded, by
+    -- 'inlineNonRep'. Here the recursive call in the unrolled body would be
+    -- unrolled again on every pass.
+    inlineNonRecursive isRec b
+      | isRec = return e
+      | otherwise = inlinePath b
+
     inlinePath b = do
       (cf,_)    <- Lens.use curFun
       isInlined <- zoomExtra (alreadyInlined f cf)
