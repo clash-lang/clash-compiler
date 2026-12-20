@@ -1119,6 +1119,11 @@ mkFunInput parentName declType resId (collectTicks -> (Cast e from to, ticks0)) 
     then mkFunInput parentName declType resId (mkTicks e ticks0)
     else error ($(curLoc) ++ "Cannot make function input for cast between types with different HDL representations: " ++ showPpr (Cast e from to))
 
+-- A cast in function position has no HDL significance; see the
+-- corresponding case in 'N.mkExpr'.
+mkFunInput parentName declType resId (collectArgsTicks -> (Cast e _ _, args@(_:_), ticks)) =
+  mkFunInput parentName declType resId (mkApps (mkTicks e ticks) args)
+
 mkFunInput parentName declType resId e =
  let (appE,args,ticks) = collectArgsTicks e
  in  withTicks ticks $ \tickDecls -> do
