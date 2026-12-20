@@ -31,16 +31,13 @@ module Clash.Core.Evaluator.KPush
 where
 
 import qualified Control.Lens as Lens
-import qualified Data.Either as Either
+import qualified Control.Monad as Monad
+import qualified Data.Maybe as Maybe
 import qualified Data.List.Extra as List
 
 import Clash.Core.DataCon (DataCon (..))
 import Clash.Core.FreeVars (typeFreeVars)
 import Clash.Core.Name (nameOcc)
-import Clash.Core.Pretty (showPpr)
-import Clash.Core.Subst
-  (TvSubst (..), composeTvSubst, extendTvInScope, extendTvInScopeSet,
-   getTvInScope, mkEmptyTvSubst, substTyTvSubst, substTyVar)
 import Clash.Core.Term (PrimInfo (..), Term (..))
 import Clash.Core.TyCon (TyCon (tyConArity), TyConMap)
 import Clash.Core.Type
@@ -48,20 +45,14 @@ import Clash.Core.Type
 import Clash.Core.Util (castEqType)
 import Clash.Core.Var (Var (..), TyVar)
 import Clash.Core.VarEnv
-  (VarEnv, emptyInScopeSet, extendVarEnv, mkInScopeSet, mapVarEnv, mkVarEnv,
-   lookupVarEnv, uniqAway, unitVarSet)
+  (InScopeSet, VarEnv, eltsVarSet, extendInScopeSet, extendInScopeSetList,
+   extendVarEnv, mkInScopeSet, mkVarEnv, lookupVarEnv, uniqAway, unitVarSet)
 import qualified Clash.Data.UniqMap as UniqMap
 
 -- | A coercion between two types. Clash's core language does not have
 -- evidence-carrying coercions; a cast is fully described by its source and
 -- target type.
 type Coercion = (Type, Type)
-
-data LiftingContext = LC TvSubst LiftCoEnv
-
--- | Maps *type variables* to *coercions*.
--- That's the whole point of this function!
-type LiftCoEnv = VarEnv Coercion
 
 -- | Push a coercion on a data-constructor application into the arguments of
 -- the data constructor. Returns 'Nothing' when the coercion cannot be
@@ -80,75 +71,64 @@ kpush tcm dc args (fromTy,toTy)
   , fromTc == toTc
   , TyConApp dTc _ <- tyView (snd (splitFunForallTy (dcType dc)))
   , dTc == toTc
-  = let nonUnivArgs      = List.dropList (dcUnivTyVars dc) args
+  = do
+    let nonUnivArgs      = List.dropList (dcUnivTyVars dc) args
         (exArgs,valArgs) = List.splitAtList (dcExtTyVars dc) nonUnivArgs
+    exTys <- traverse (either (const Nothing) Just) exArgs
+    valTms <- traverse (either Just (const Nothing)) valArgs
 
-        tc = UniqMap.find toTc tcm
+    tc <- UniqMap.lookup toTc tcm
+    omegas <- decomposeCo (tyConArity tc) (fromTy,toTy)
 
-        omegas = decomposeCo (tyConArity tc) (fromTy,toTy)
+    let freeVars = Lens.foldMapOf typeFreeVars unitVarSet
+        inScope = List.foldl' (\is -> extendInScopeSetList is . eltsVarSet . freeVars)
+                    (mkInScopeSet (foldMap (\(l,r) -> freeVars l <> freeVars r) omegas))
+                    exTys
+        -- The universal type variables are lifted to the decomposed
+        -- coercions, the existential ones to themselves.
+        univEnv = mkVarEnv (zip (dcUnivTyVars dc) omegas)
+        exCo env (v, exTy) = do
+          co <- liftCo env inScope (varType v)
+          (,) v <$> mkGReflRightCo exTy co
 
-        (phiSubst,toExArgs) =
-          liftCoSubstWithEx
-            (dcUnivTyVars dc)
-            omegas
-            (dcExtTyVars dc)
-            (Either.fromRight (error "kpush: Not a Type") <$> exArgs)
+    Monad.guard (length (dcUnivTyVars dc) == length omegas)
+    Monad.guard (length (dcExtTyVars dc) == length exTys)
+    Monad.guard (length (dcArgTys dc) == length valTms)
+    -- The existential type variables are lifted in an environment that has
+    -- the universal ones, as their kinds can mention those.
+    exCos <- traverse (exCo univEnv) (zip (dcExtTyVars dc) exTys)
+    let coEnv = mkVarEnv (zip (dcUnivTyVars dc) omegas ++ exCos)
+        toExArgs = map (snd . snd) exCos
 
-        newValArgs =
-          zipWith castArg
-                  (dcArgTys dc)
-                  (Either.fromLeft (error "kpush: Not a Term") <$> valArgs)
-
-        castArg argTy arg = mkCast arg (phiSubst argTy)
+        castArg argTy arg = liftCo coEnv inScope argTy >>= mkCast arg
 
         mkCast arg (ty1,ty2)
           | castEqType tcm ty1 ty2
-          = arg
+          = Just arg
 
         mkCast (Cast arg ty1 _) (_,ty2)
-          = Cast arg ty1 ty2
+          = Just (Cast arg ty1 ty2)
 
         mkCast (Tick t arg) co
-          = Tick t (mkCast arg co)
+          = Tick t <$> mkCast arg co
 
-        mkCast (TyApp p@(Prim (PrimInfo {primName = "_CO_"})) pTy) (lCo,rCo)
+        mkCast (TyApp p@(Prim (PrimInfo {primName = "_CO_"})) _) (lCo,rCo)
           -- (co :: s1 ~# t1) |> (s1 ~# t1) ~ (s2 ~# t2)  ::  (s2 ~# t2)
           | TyConApp lCoTcNm@(nameOcc -> "GHC.Prim.~#") _ <- tyView lCo
-          , let tcCo = UniqMap.find lCoTcNm tcm
-          , let coList = decomposeCo (tyConArity tcCo) (lCo,rCo)
-          = case coList of
-              (_g2:_g1:_) -> TyApp p rCo
-              _ -> error ("kpush.mkCoCast" <> unlines [showPpr pTy, showPpr lCo, showPpr rCo])
+          = do
+            tcCo <- UniqMap.lookup lCoTcNm tcm
+            coList <- decomposeCo (tyConArity tcCo) (lCo,rCo)
+            case coList of
+              (_g2:_g1:_) -> Just (TyApp p rCo)
+              _ -> Nothing
 
         mkCast arg (ty1,ty2)
-          -- TODO: error out when `termType arg /= ty1`
-          = Cast arg ty1 ty2
+          = Just (Cast arg ty1 ty2)
 
-    in  Just (map Right toTcArgTys ++ map Right toExArgs ++ map Left newValArgs)
+    newValArgs <- sequence (zipWith castArg (dcArgTys dc) valTms)
+    Just (map Right toTcArgTys ++ map Right toExArgs ++ map Left newValArgs)
   | otherwise
   = Nothing
-
--- | @liftCoSubst role lc ty@ produces a coercion (at role @role@)
--- that coerces between @lc_left(ty)@ and @lc_right(ty)@, where
--- @lc_left@ is a substitution mapping type variables to the left-hand
--- types of the mapped coercions in @lc@, and similar for @lc_right@.
---
--- like liftCoSubstWith, but allows for existentially-bound types as well
-liftCoSubstWithEx ::
-  -- | Universally quantified tyvars
-  [TyVar] ->
-  -- | Coercions
-  [Coercion] ->
-  -- | Existentially quantified tycovars
-  [TyVar] ->
-  -- | Types and coercions bound to the ex vars
-  [Type] ->
-  -- | (Lifting function, converted ex args)
-  (Type -> Coercion, [Type])
-liftCoSubstWithEx univs omegas exs rhos =
-  let theta = mkLiftingContext (List.zipEqual univs omegas)
-      psi   = extendLiftingContextEx theta (List.zipEqual exs rhos)
-  in  (tyCoSubst psi, substTyTvSubst (lcSubstRight psi) <$> (VarTy <$> exs))
 
 -- | This breaks a 'Coercion' with type @T A B C ~ T D E F@ into
 -- a list of 'Coercion's of kinds @A ~ D@, @B ~ E@ and @E ~ F@. Hence:
@@ -160,150 +140,60 @@ decomposeCo ::
   -- | Coercion
   Coercion ->
   -- | Decomposed coercions
-  [Coercion]
+  Maybe [Coercion]
 decomposeCo n (tyView -> TyConApp _ args1,tyView -> TyConApp _ args2) =
   go n args1 args2
   where
-  go 0 _ _ = []
-  go m (t1:rest1) (t2:rest2) = (t1,t2):go (m-1) rest1 rest2
-  go _ _ _ = error "decomposeCo: unequal length"
+  go 0 _ _ = Just []
+  go m (t1:rest1) (t2:rest2) = ((t1,t2):) <$> go (m-1) rest1 rest2
+  go _ _ _ = Nothing
+decomposeCo _ _ = Nothing
 
-decomposeCo _ (ty1,ty2) =
-  error (unlines ["decomposeCo: Expected TyConApp:"
-                  ,showPpr ty1
-                  ," ~ "
-                  ,showPpr ty2])
-
-mkLiftingContext :: [(TyVar,Coercion)] -> LiftingContext
-mkLiftingContext pairs =
-  LC (mkEmptyTvSubst (mkInScopeSet (Lens.foldMapOf (tupOf typeFreeVars)
-                                                  unitVarSet
-                                                  (map snd pairs))))
-     (mkVarEnv pairs)
-  where
-  tupOf fld = \f -> traverse (\(a,b) -> (,) <$> fld f a <*> fld f b)
-
-lcSubstRight :: LiftingContext -> TvSubst
-lcSubstRight (LC subst lcEnv) =
-  composeTvSubst (TvSubst emptyInScopeSet tEnv) subst
-  where
-  tEnv = mapVarEnv snd lcEnv
-
--- | The \"lifting\" operation which substitutes coercions for type
---   variables in a type to produce a coercion.
-tyCoSubst :: LiftingContext -> Type -> Coercion
-tyCoSubst !lc = go
-  where
-  go tyC = case tyView tyC of
-    OtherType oTy -> case oTy of
-      AnnType _ tyA -> go tyA
-      VarTy tv -> case liftCoSubstTyVar lc tv of
-        Nothing -> error "tyCoSubst bad roles"
-        Just co -> co
-      LitTy {} -> (oTy,oTy) -- Refl
-      AppTy lTy rTy ->
-        let (lTyL,lTyR) = go lTy
-            (rTyL,rTyR) = go rTy
-        in  (AppTy lTyL rTyL,AppTy lTyR rTyR)
-      ForAllTy tv tyBody ->
-        let (lcN, tvN, h) = liftCoSubstVarBndr lc tv
-            bodyCo = tyCoSubst lcN tyBody
-        in  mkForallCo tvN h bodyCo
-      ConstTy {} -> error "tyCoSubst: impossible"
-    FunTy lTy rTy ->
-      let (lTyL,lTyR) = go lTy
-          (rTyL,rTyR) = go rTy
-      in  (mkFunTy lTyL rTyL,mkFunTy lTyR rTyR)
-    TyConApp tcNm tyArgs ->
-      let (lArgs,rArgs) = unzip (map go tyArgs)
-      in  (mkTyConApp tcNm lArgs, mkTyConApp tcNm rArgs)
-
-liftCoSubstTyVar :: LiftingContext -> TyVar -> Maybe Coercion
-liftCoSubstTyVar (LC subst env) v
-  | Just coArg <- lookupVarEnv v env
-  = Just coArg
-
-  | otherwise
-  = let coTy = substTyVar subst v
-    in  Just (coTy,coTy) -- Refl
-
-{- Note [liftCoSubstVarBndr]
-
-callback:
-  We want 'liftCoSubstVarBndrUsing' to be general enough to be reused in
-  FamInstEnv, therefore the input arg 'fun' returns a pair with polymorphic
-  type in snd.
-  However in 'liftCoSubstVarBndr', we don't need the snd, so we use unit and
-  ignore the fourth component of the return value.
-liftCoSubstTyVarBndrUsing:
-  Given
-    forall tv:k. t
-  We want to get
-    forall (tv:k1) (kind_co :: k1 ~ k2) body_co
-  We lift the kind k to get the kind_co
-    kind_co = ty_co_subst k :: k1 ~ k2
-  Now in the LiftingContext, we add the new mapping
-    tv |-> (tv :: k1) ~ ((tv |> kind_co) :: k2)
--}
-liftCoSubstVarBndr ::
-  LiftingContext ->
-  TyVar ->
-  (LiftingContext, TyVar, Coercion)
-liftCoSubstVarBndr lc tv =
-  let (lcN, tvN, h, _) = liftCoSubstVarBndrUsing callback lc tv
-  in  (lcN, tvN, h)
-  where
-  callback lcN tyN = (tyCoSubst lcN tyN, ())
-
-liftCoSubstVarBndrUsing ::
-  (LiftingContext -> Type -> (Coercion, a)) ->
-  -- ^ The callback, must produce a nominal coercion
-  LiftingContext ->
-  TyVar ->
-  (LiftingContext, TyVar, Coercion, a)
-liftCoSubstVarBndrUsing fun lc@(LC subst env) oldVar =
-  ( LC (subst `extendTvInScope` newVar) newEnv
-  , newVar, eta, stuff )
+-- | Lift a type to a coercion: replace the type variables by the left-hand
+-- and right-hand types of the coercions they map to. 'Nothing' for kind
+-- coercions, which Clash does not support.
+liftCo :: VarEnv Coercion -> InScopeSet -> Type -> Maybe Coercion
+liftCo env inScope tyC = case tyView tyC of
+  OtherType oTy -> case oTy of
+    AnnType _ tyA -> go tyA
+    VarTy tv -> Just (Maybe.fromMaybe (VarTy tv, VarTy tv) (lookupVarEnv tv env))
+    LitTy {} -> Just (oTy,oTy) -- Refl
+    AppTy lTy rTy -> do
+      (lTyL,lTyR) <- go lTy
+      (rTyL,rTyR) <- go rTy
+      Just (AppTy lTyL rTyL,AppTy lTyR rTyR)
+    ForAllTy tv tyBody -> do
+      kindCo <- go (varType tv)
+      let tvN = uniqAway inScope (tv {varType = fst kindCo})
+      tvCo <- mkGReflRightCo (VarTy tvN) kindCo
+      let envN = extendVarEnv tv tvCo env
+      bodyCo <- liftCo envN (extendInScopeSet inScope tvN) tyBody
+      mkForallCo tvN kindCo bodyCo
+    ConstTy {} -> Nothing
+  FunTy lTy rTy -> do
+    (lTyL,lTyR) <- go lTy
+    (rTyL,rTyR) <- go rTy
+    Just (mkFunTy lTyL rTyL,mkFunTy lTyR rTyR)
+  TyConApp tcNm tyArgs -> do
+    (lArgs,rArgs) <- unzip <$> traverse go tyArgs
+    Just (mkTyConApp tcNm lArgs, mkTyConApp tcNm rArgs)
  where
-  oldKind = varType oldVar
-  (eta,stuff) = fun lc oldKind
-  ki = fst eta
-  newVar = uniqAway (getTvInScope subst) (oldVar { varType = ki })
-  lifted = mkGReflRightCo (VarTy newVar) eta
-  newEnv = extendVarEnv oldVar lifted env
+  go = liftCo env inScope
 
 -- | Make a Coercion from a tycovar, a kind coercion, and a body coercion.
 -- The kind of the tycovar should be the left-hand kind of the kind coercion.
-mkForallCo :: TyVar -> Coercion -> Coercion -> Coercion
+mkForallCo :: TyVar -> Coercion -> Coercion -> Maybe Coercion
 mkForallCo tvN (kL,kR) (bodyL,bodyR)
   | kL == kR
-  = (ForAllTy tvN bodyL, ForAllTy tvN bodyR)
+  = Just (ForAllTy tvN bodyL, ForAllTy tvN bodyR)
   | otherwise
-  = error (unlines ["mkForallCo: Kind coercions not supported",showPpr kL,showPpr kR])
-
--- | Extend a lifting context with existential-variable bindings.
-extendLiftingContextEx ::
-  -- | Original lifting context
-  LiftingContext ->
-  -- | Ex. var / value pairs
-  [(TyVar,Type)] ->
-  LiftingContext
-extendLiftingContextEx lc [] = lc
-extendLiftingContextEx lc@(LC subst env) ((v,exTy):rest)
-  = let lcN = LC (subst `extendTvInScopeSet`
-                    (Lens.foldMapOf typeFreeVars unitVarSet exTy))
-                 (extendVarEnv
-                    v
-                    (mkGReflRightCo exTy
-                                    (tyCoSubst lc (varType v)))
-                    env)
-    in  extendLiftingContextEx lcN rest
+  = Nothing
 
 -- | Given @ty :: k1@, @co :: k1 ~ k2@,
 -- produces @co' :: ty ~r (ty |> co)@
-mkGReflRightCo :: Type -> Coercion -> Coercion
+mkGReflRightCo :: Type -> Coercion -> Maybe Coercion
 mkGReflRightCo t (l,r)
   | l == r
-  = (t,t) -- Refl
+  = Just (t,t) -- Refl
   | otherwise
-  = error (unlines ["mkGReflRightCo: Kind coercions not supported:",showPpr l, showPpr r])
+  = Nothing
