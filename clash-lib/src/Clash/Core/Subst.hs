@@ -1,7 +1,7 @@
 {-|
   Copyright   :  (C) 2012-2016, University of Twente,
                           2017, Google Inc.
-                          2021, QBayLogic B.V.
+                     2021-2026, QBayLogic B.V.
                           2026, Martijn Bastiaan
   License     :  BSD2 (see the file LICENSE)
   Maintainer  :  QBayLogic B.V. <devops@qbaylogic.com>
@@ -881,10 +881,12 @@ freshenTm is0 = go (mkSubst is0) where
         (is2, e') -> (is2, Tick tick' e')
     tm -> (substInScope subst0, tm)
 
+  -- Freshen the right-hand side first, so the binder is picked fresh with
+  -- respect to the binders in it.
   goBind subst0 (NonRec i x) =
-    let (subst1, i') = substIdBndr subst0 i
-        (is2, x') = go subst0 x
-     in (subst1 { substInScope = extendInScopeSet is2 i' }, NonRec i' x')
+    let (is1, x') = go subst0 x
+        (subst1, i') = substIdBndr subst0 {substInScope = is1} i
+     in (subst1, NonRec i' x')
 
   goBind subst0 (Rec xs) =
     let (bndrs,rhss)    = unzip xs

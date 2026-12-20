@@ -145,6 +145,16 @@ freshenTmRenames =
             (x `elemInScopeSet` is1)
     (_, tm) -> assertFailure ("unexpected result: " <> showPprU tm)
 
+-- | 'freshenTm' must not give a non-recursive let-binder the same new name as a
+-- binder in its right-hand side.
+freshenTmNonRec :: Assertion
+freshenTmNonRec =
+  case freshenTm (inScopeOf [x2]) (Let (NonRec x2 (Lam x2 (Var x2))) (Var x2)) of
+    (_, tm@(Let (NonRec x (Lam y _)) _))
+      | x == y -> assertFailure ("binders not distinct: " <> showPprU tm)
+      | otherwise -> pure ()
+    (_, tm) -> assertFailure ("unexpected result: " <> showPprU tm)
+
 tests :: TestTree
 tests =
   testGroup
@@ -197,4 +207,6 @@ tests =
         deShadowTermRenames
     , testCase "freshenTm renames a binder that is in scope (#361)"
         freshenTmRenames
+    , testCase "freshenTm keeps non-recursive let-binders distinct"
+        freshenTmNonRec
     ]
