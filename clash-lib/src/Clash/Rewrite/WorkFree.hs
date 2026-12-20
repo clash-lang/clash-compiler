@@ -170,12 +170,17 @@ isWorkFreeClockOrResetOrEnable tcm e =
       -- This then ultimately leads to bad verilog names being generated as
       -- reported in: https://github.com/clash-lang/clash-compiler/issues/2845
       (Var v, []) -> Just (isLocalId v)
-      (Data _, [_dom, Left (stripTicks -> Data _)]) -> Just True -- For Enable True/False
+      (Data _, [_dom, Left (uncast -> Data _)]) -> Just True -- For Enable True/False
       (Literal _,_) -> Just True
       (Cast e0 _ _,[]) -> isWorkFreeClockOrResetOrEnable tcm e0
       _ -> Just False
   else
     Nothing
+ where
+  -- The 'Bool' of an 'Enable' is cast to a signal
+  uncast (Cast x _ _) = uncast x
+  uncast (Tick _ x) = uncast x
+  uncast x = x
 
 -- | A conservative version of 'isWorkFree'. Is used to determine in 'bindConstantVar'
 -- to determine whether an expression can be "bound" (locally inlined). While
