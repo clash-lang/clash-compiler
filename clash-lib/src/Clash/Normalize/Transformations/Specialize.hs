@@ -219,7 +219,11 @@ appPropWorker ctx@(TransformContext is _) node = case node of
   go is0 (Lam v e) (Left arg:args) ticks = do
     setChanged
     bndrs <- Lens.use bindings
-    orM [pure (isVar arg), isWorkFree workFreeBinders bndrs arg] >>= \case
+    keep <- Lens.view keepCasts
+    -- A function that only casts its argument, as 'bundle' and 'unbundle' are
+    -- translated to, uses its argument once: no need to let-bind it.
+    let castsArgument = keep && isCastOf v e
+    orM [pure (castsArgument || isVar arg), isWorkFree workFreeBinders bndrs arg] >>= \case
       True ->
         let subst = extendIdSubst (mkSubst is0) v arg in
         (`mkTicks` ticks) <$> go is0 (substTm "appProp.AppLam" subst e) args []
@@ -274,6 +278,15 @@ appPropWorker ctx@(TransformContext is _) node = case node of
       else return (mkApps (mkTicks fun ticks) args)
 
   go _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
+
+  isCastOf v (Cast x _ _) = isCastOf' v x
+  isCastOf v (Tick _ x) = isCastOf v x
+  isCastOf _ _ = False
+
+  isCastOf' v (Cast x _ _) = isCastOf' v x
+  isCastOf' v (Tick _ x) = isCastOf' v x
+  isCastOf' v (Var x) = v == x
+  isCastOf' _ _ = False
 
   -- Merge back-to-back casts on the function part of an application; the
   -- push rules below can then push a single cast in one go, and inverse
