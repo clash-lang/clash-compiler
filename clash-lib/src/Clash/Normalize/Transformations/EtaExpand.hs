@@ -25,12 +25,13 @@ import qualified Data.Maybe as Maybe
 import GHC.Stack (HasCallStack)
 
 import Clash.Core.HasType
-import Clash.Core.Term (Bind(..), CoreContext(..), Term(..), collectArgs, mkLams)
+import Clash.Core.Term
+  (Bind(..), CoreContext(..), Term(..), collectArgs, collectTicks, mkLams, mkTicks)
 import Clash.Core.TermInfo (isFun)
-import Clash.Core.Subst (aeqType)
+import Clash.Core.Subst (aeqType, extendIdSubst, mkSubst, substTm)
 import Clash.Core.Type (TypeView(..), repView, splitFunTy, tyView)
-import Clash.Core.Util (mkCast, mkInternalVar)
-import Clash.Core.Var (Id)
+import Clash.Core.Util (castEqType, mkCast, mkInternalVar)
+import Clash.Core.Var (Id, Var(..))
 import Clash.Core.VarEnv (elemVarSet, extendInScopeSet, extendInScopeSetList)
 import Clash.Normalize.Types (NormRewrite)
 import Clash.Rewrite.StrategyDSL
@@ -103,7 +104,32 @@ etaExpansionTL (TransformContext is0 ctx) (Let (Rec xes) e) = do
       changed (mkLams e3 bs)
     _ -> return (Let (Rec xes) e')
 
-etaExpansionTL ctx0@(TransformContext is0 ctx) e
+-- Push a cast between function types under the lambda it wraps, so the
+-- lambda keeps its binder:
+--
+-- > (λ(x :: a) -> e) ▷ (a -> b) ~ (a' -> b')  ⇒  λ(x :: a') -> e[x := x ▷ a' ~ a] ▷ b ~ b'
+etaExpansionTL ctx0@(TransformContext is0 _) e0@(Cast (collectTicks -> (Lam bndr e, ticks)) from to) = do
+  tcm <- Lens.view tcCache
+  case (splitFunTy tcm from, splitFunTy tcm to) of
+    (Just (argFrom, resFrom), Just (argTo, resTo))
+      | castEqType tcm argFrom argTo ->
+          changed =<< etaExpansionTL ctx0
+            (Lam bndr (mkTicks (mkCast tcm e resFrom resTo) ticks))
+      | otherwise -> do
+          let bndr1 = bndr {varType = argTo}
+              subst = extendIdSubst (mkSubst (extendInScopeSet is0 bndr1)) bndr
+                        (mkCast tcm (Var bndr1) argTo argFrom)
+              e1 = substTm "etaExpansionTL" subst e
+          changed =<< etaExpansionTL ctx0
+            (Lam bndr1 (mkTicks (mkCast tcm e1 resFrom resTo) ticks))
+    _ -> etaExpansionTLGeneric ctx0 e0
+
+etaExpansionTL ctx0 e = etaExpansionTLGeneric ctx0 e
+{-# SCC etaExpansionTL #-}
+
+-- | Eta-expand a top-level term that is not a lambda or a let-binding
+etaExpansionTLGeneric :: HasCallStack => NormRewrite
+etaExpansionTLGeneric ctx0@(TransformContext is0 ctx) e
   = do
     tcm <- Lens.view tcCache
     let ty = inferCoreTypeOf tcm e
@@ -126,4 +152,3 @@ etaExpansionTL ctx0@(TransformContext is0 ctx) e
           e1 <- etaExpansionTL ctx0 (mkCast tcm e ty tyR)
           changed e1
         _ -> return e
-{-# SCC etaExpansionTL #-}
