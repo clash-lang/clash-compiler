@@ -79,7 +79,7 @@ import Clash.Core.Pretty (PrettyOptions(..), showPpr, showPpr')
 import Clash.Core.Subst
 import qualified Clash.Core.Term as Term
 import Clash.Core.Term
-  ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..)
+  ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), TickInfo, WorkInfo(..)
   , bindToList, collectArgs, collectArgsTicks, collectTicks, mkAbstraction
   , mkApps , mkTicks, stripCastsAndTicks, stripTicks)
 import Clash.Core.TermInfo (isLocalVar, isLocalVarCast, termSizeSmallerThan)
@@ -693,9 +693,6 @@ inlineNonRepWorker e@(Case scrut0 altsTy alts)
   , (Var f, args,ticks) <- collectArgsTicks scrut
   , isGlobalId f
   = do
-    (cf,_)    <- Lens.use curFun
-    isInlined <- zoomExtra (alreadyInlined f cf)
-    limit     <- Lens.view inlineLimit
     tcm       <- Lens.view tcCache
     let
       scrutTy = inferCoreTypeOf tcm scrut
@@ -703,33 +700,13 @@ inlineNonRepWorker e@(Case scrut0 altsTy alts)
       -- Constraint dictionary inlining always terminates, so we ignore the
       -- usual inline safeguards.
       notClassTy = not (isClassTy tcm scrutTy)
-      overLimit = notClassTy && (Maybe.fromMaybe 0 isInlined) > limit
-
 
     bodyMaybe   <- lookupVarEnv f <$> Lens.use bindings
     nonRepScrut <- isUntranslatableType False scrutTy
     case (nonRepScrut, bodyMaybe) of
-      (True, Just b) -> do
-        if overLimit then
-          trace ($(curLoc) ++ [I.i|
-            InlineNonRep: #{showPpr (varName f)} already inlined
-            #{limit} times in: #{showPpr (varName cf)}. The type of the subject
-            is:
-
-              #{showPpr' def{displayTypes=True\} scrutTy}
-
-            Function #{showPpr (varName cf)} will not reach a normal form and
-            compilation might fail.
-
-            Run with '-fclash-inline-limit=N' to increase the inline limit to N.
-          |]) (return e)
-        else do
-          Monad.when notClassTy (zoomExtra (addNewInline f cf))
-
-          let scrutBody0 = mkTicks (bindingTerm b) (mkInlineTick f : ticks)
-          let scrutBody1 = mkApps scrutBody0 args
-
-          changed $ Case (recast scrutBody1) altsTy alts
+      (True, Just b) ->
+        inlineWithLimit "InlineNonRep" "subject" scrutTy notClassTy e f b args
+          ticks (\scrutBody -> Case (recast scrutBody) altsTy alts)
       _ ->
         return e
  where
@@ -883,39 +860,44 @@ inlineCastNonRepWorker (TransformContext is0 _) e (collectArgsTicks -> (Var f, a
       | otherwise = inlinePath b
 
     inlinePath b = do
-      (cf,_)    <- Lens.use curFun
-      isInlined <- zoomExtra (alreadyInlined f cf)
-      limit     <- Lens.view inlineLimit
-      tcm       <- Lens.view tcCache
+      tcm <- Lens.view tcCache
       -- Constraint-dictionary inlining always terminates (dictionaries
       -- resolve to constants), so it is exempt from the inline limit. The
       -- class type can be on either side of the cast (e.g. evidence like
       -- @unpackCString# .. |> List Char ~ KnownSymbol "System"@).
       let notClassTy = not (isClassTy tcm from) && not (isClassTy tcm to)
-          overLimit = notClassTy && (Maybe.fromMaybe 0 isInlined) > limit
-      if overLimit then
-        trace ($(curLoc) ++ [I.i|
-          InlineCastNonRep: #{showPpr (varName f)} already inlined
-          #{limit} times in: #{showPpr (varName cf)}. The type of the cast
-          expression is:
-
-            #{showPpr' def{displayTypes=True\} from}
-
-          Function #{showPpr (varName cf)} will not reach a normal form and
-          compilation might fail.
-
-          Run with '-fclash-inline-limit=N' to increase the inline limit to N.
-        |]) (return e)
-      else do
-        Monad.when notClassTy (zoomExtra (addNewInline f cf))
-
-        let fBody0 = mkTicks (bindingTerm b) (mkInlineTick f : ticks)
-        let fBody1 = mkApps fBody0 args
-
-        changed (Cast fBody1 from to)
+      inlineWithLimit "InlineCastNonRep" "cast expression" from notClassTy e f b
+        args ticks (\fBody -> Cast fBody from to)
 
 inlineCastNonRepWorker _ctx e _body _fromType _toType = return e
 {-# SCC inlineCastNonRepWorker #-}
+
+-- | Inline global binder @f@ (binding @b@), applied to @args@, and put it in
+-- its context with @inContext@. When @limited@ and @f@ was already inlined
+-- more often than the inline limit allows, warn and return @e@ instead.
+inlineWithLimit
+  :: Text.Text -> Text.Text -> Type -> Bool -> Term -> Id -> Binding Term
+  -> [Either Term Type] -> [TickInfo] -> (Term -> Term) -> NormalizeSession Term
+inlineWithLimit trans what ty limited e f b args ticks inContext = do
+  (cf,_)    <- Lens.use curFun
+  isInlined <- zoomExtra (alreadyInlined f cf)
+  limit     <- Lens.view inlineLimit
+  if limited && Maybe.fromMaybe 0 isInlined > limit then
+    trace ($(curLoc) ++ [I.i|
+      #{trans}: #{showPpr (varName f)} already inlined
+      #{limit} times in: #{showPpr (varName cf)}. The type of the #{what}
+      is:
+
+        #{showPpr' def{displayTypes=True\} ty}
+
+      Function #{showPpr (varName cf)} will not reach a normal form and
+      compilation might fail.
+
+      Run with '-fclash-inline-limit=N' to increase the inline limit to N.
+    |]) (return e)
+  else do
+    Monad.when limited (zoomExtra (addNewInline f cf))
+    changed (inContext (mkApps (mkTicks (bindingTerm b) (mkInlineTick f : ticks)) args))
 
 -- | Is the type headed by a (user) newtype constructor?
 isNewtypeHeaded :: TyConMap -> Type -> Bool
