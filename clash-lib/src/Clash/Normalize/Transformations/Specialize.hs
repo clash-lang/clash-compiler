@@ -313,6 +313,12 @@ appPropWorker ctx@(TransformContext is _) node = case node of
            (mkCast tcm (App e (mkCast tcm arg argTo argFrom)) resFrom resTo)
            args
            ticks
+      -- The body of a binder whose result is a newtype of a function type is
+      -- eta-expanded through the newtype. Where such a body is inlined, a
+      -- lambda ends up under the cast that unwraps the newtype.
+      (Nothing, Just _) | (Lam {}, _) <- collectTicks e -> do
+        setChanged
+        go is0 (mkCast tcm e (inferCoreTypeOf tcm e) to) (Left arg:args) ticks
       _ -> return (mkApps (mkTicks (Cast e from to) ticks) (Left arg:args))
 
   -- TPush rule: move a cast between forall-types past a type argument
