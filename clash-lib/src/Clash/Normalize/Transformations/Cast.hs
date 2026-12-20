@@ -39,8 +39,9 @@ import Clash.Normalize.Transformations.Specialize (specialize)
 import Clash.Normalize.Types (NormalizeSession)
 import Clash.Rewrite.StrategyDSL
   (Transformation, onApp, onCast, onLet, toTransformation)
+import Clash.Driver.Types (DebugOpts(..))
 import Clash.Rewrite.Types
-  (TransformContext(..), bindings, curFun, keepCasts, tcCache, workFreeBinders)
+  (TransformContext(..), bindings, curFun, debugOpts, keepCasts, tcCache, workFreeBinders)
 import Clash.Rewrite.Util
   ( changed, isRepresentationPreservingCast, isUntranslatableType, mkArgName
   , mkDerivedName, mkTmBinderFor)
@@ -147,7 +148,11 @@ elimCastCastWorker _ctx node (collectTicks -> (Cast e tyA tyB, ticks)) tyB' tyC 
     if castEqType tcm tyA tyC
       then changed (mkTicks e ticks)
       else changed (Cast (mkTicks e ticks) tyA tyC)
-  else throwError
+  else do
+    -- The types come from typed GHC Core, so the oracle can be at fault, e.g.
+    -- on a stuck type family. Only fail when checking invariants.
+    opts <- Lens.view debugOpts
+    if dbg_invariants opts then throwError else return node
  where
   throwError = do
     (nm,sp) <- Lens.use curFun
