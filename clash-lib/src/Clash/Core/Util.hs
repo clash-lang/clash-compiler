@@ -181,6 +181,26 @@ castEqType tcm = go
     Just _ -> True
     Nothing -> False
 
+-- | Remove the casts that are refl under 'castEqType' from a term, such as
+-- the casts GHC inserts for type-level arithmetic (@BitVector (1 + n) ~
+-- BitVector (n + 1)@) or for constraint evidence. Without this, every copy of
+-- such a cast that inlining makes has to be removed again.
+dropReflCasts :: TyConMap -> Term -> Term
+dropReflCasts tcm = go
+ where
+  go (Lam i x) = Lam i (go x)
+  go (TyLam i x) = TyLam i (go x)
+  go (App f x) = App (go f) (go x)
+  go (TyApp f a) = TyApp (go f) a
+  go (Let bs x) = Let (goBinds bs) (go x)
+  go (Case x ty alts) = Case (go x) ty (fmap go <$> alts)
+  go (Cast x from to) = mkCast tcm (go x) from to
+  go (Tick t x) = Tick t (go x)
+  go x = x
+
+  goBinds (NonRec i x) = NonRec i (go x)
+  goBinds (Rec ixs) = Rec (fmap go <$> ixs)
+
 -- | Smart constructor for 'Cast'. Drops casts that are refl under
 -- 'castEqType' and merges back-to-back casts.
 mkCast :: TyConMap -> Term -> Type -> Type -> Term
