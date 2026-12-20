@@ -37,6 +37,7 @@ module Clash.Core.Term
   , Alt
   , TickInfo (..)
   , stripTicks
+  , stripCastsAndTicks
   , stripAllTicks
   , partitionTicks
   , NameMod (..)
@@ -320,6 +321,12 @@ isTickCtx _         = False
 stripTicks :: Term -> Term
 stripTicks (Tick _ e) = stripTicks e
 stripTicks e = e
+
+-- | Remove the casts and ticks wrapped around a term
+stripCastsAndTicks :: Term -> Term
+stripCastsAndTicks (Cast e _ _) = stripCastsAndTicks e
+stripCastsAndTicks (Tick _ e) = stripCastsAndTicks e
+stripCastsAndTicks e = e
 
 -- | Like 'stripTicks' but removes all ticks from subexpressions.
 stripAllTicks :: Term -> Term

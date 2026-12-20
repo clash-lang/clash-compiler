@@ -81,7 +81,7 @@ import qualified Clash.Core.Term as Term
 import Clash.Core.Term
   ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..)
   , bindToList, collectArgs, collectArgsTicks, collectTicks, mkAbstraction
-  , mkApps , mkTicks, stripTicks)
+  , mkApps , mkTicks, stripCastsAndTicks, stripTicks)
 import Clash.Core.TermInfo (isLocalVar, isLocalVarCast, termSizeSmallerThan)
 import Clash.Core.TyCon (AlgTyConRhs(..), TyCon(..), TyConMap)
 import Clash.Core.Type
@@ -266,16 +266,11 @@ resultAliasRenames :: [(Id, Term)] -> Term -> VarEnv Id
 resultAliasRenames xes (stripTicks -> Var u)
   | nameSort (varName u) /= User
   , Just e <- List.lookup u xes
-  , Var v <- uncast e
+  , Var v <- stripCastsAndTicks e
   , u /= v
   , nameSort (varName v) == User
   , v `elem` map fst xes
   = unitVarEnv u (u {varName = (varName u) {nameOcc = nameOcc (varName v), nameSort = User}})
- where
-  uncast = \case
-    Cast x _ _ -> uncast x
-    Tick _ x -> uncast x
-    x -> x
 resultAliasRenames _ _ = emptyVarEnv
 
 -- | Mark to track progress of 'reduceBindersCleanup'
@@ -463,10 +458,7 @@ inlineCleanupWorker (TransformContext is0 _) node (bindToList -> binds) body = d
       bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
       -- A cast doesn't change whether the expression it wraps is worth
       -- inlining
-      stripCasts = \case
-        Cast e _ _ | keep -> stripCasts e
-        Tick _ e | keep -> stripCasts e
-        e -> e
+      stripCasts = if keep then stripCastsAndTicks else id
       (il,keepBinds) =
         List.partition (isInteresting stripCasts allOccs prims bodyFVs) bindsFvs
       keep'     = inlineBndrsCleanup is1 (mkVarEnv il) emptyVarEnv
@@ -1128,14 +1120,9 @@ inlineWorkFreeWorker _ e@(collectArgsTicks -> (Var f,args@(_:_),ticks))
         then return True
         else do
           tcm <- Lens.view tcCache
-          return (isSignalType tcm (uncastTypeOf tcm e'))
-
-    -- The type of an expression before it was cast. A signal that is cast to
-    -- the type of its elements is still a signal.
-    uncastTypeOf tcm = \case
-      Cast e0 _ _ -> uncastTypeOf tcm e0
-      Tick _ e0 -> uncastTypeOf tcm e0
-      e0 -> inferCoreTypeOf tcm e0
+          -- A signal that is cast to the type of its elements is still a
+          -- signal.
+          return (isSignalType tcm (inferCoreTypeOf tcm (stripCastsAndTicks e')))
 
 inlineWorkFreeWorker _ e@(collectTicks -> (Var f, ticks))
   | isLocalId f = return e

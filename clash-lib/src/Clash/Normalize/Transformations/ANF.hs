@@ -47,7 +47,7 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst (deshadowLetExpr, freshenTm)
 import Clash.Core.Term
   ( Alt, CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
-  , collectArgs, collectTicks, mkTicks, partitionTicks, stripTicks)
+  , collectArgs, collectTicks, mkTicks, partitionTicks, stripCastsAndTicks)
 import Clash.Core.TermInfo (isCon, isLocalVar, isLocalVarCast, isPrim, isVar)
 import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Type (Type, TypeView(..), coreView, repView, tyView)
@@ -379,9 +379,7 @@ collectANF ctx (Case subj ty alts) = do
       let lv = isVariable altExpr
       patSels <- Monad.zipWithM (doPatBndr subj' dc) xs [0..]
       let altExprIsConstant = isConstant altExpr
-      let usesXs (Var n) = any (== n) xs
-          usesXs (Cast e' _ _) = usesXs e'
-          usesXs (Tick _ e') = usesXs e'
+      let usesXs (stripCastsAndTicks -> Var n) = any (== n) xs
           usesXs _       = False
       -- See [ANF no let-bind]
       if or [isSimIOAlt, lv && (not (usesXs altExpr) || length alts == 1), altExprIsConstant]
@@ -476,7 +474,9 @@ nonRepANFWorker ctx@(TransformContext is0 _) e appConPrim arg
   , isCon conPrim || isPrim conPrim
   = do
     untranslatable <- isUntranslatable False arg
-    case (untranslatable,stripCasts (stripTicks arg)) of
+    -- The shape checks must look through casts, e.g. a lambda argument to a
+    -- higher-order primitive may be cast between function types.
+    case (untranslatable,stripCastsAndTicks arg) of
       (True,Let binds body) ->
         -- This is a situation similar to Note [CaseLet deshadow]
         let (binds1,body1) = deshadowLetExpr is0 binds body
@@ -485,11 +485,6 @@ nonRepANFWorker ctx@(TransformContext is0 _) e appConPrim arg
       (True,Lam {})   -> specialize ctx e
       (True,TyLam {}) -> specialize ctx e
       _               -> return e
- where
-  -- The shape checks must look through casts, e.g. a lambda argument to a
-  -- higher-order primitive may be cast between function types.
-  stripCasts (Cast e0 _ _) = stripCasts (stripTicks e0)
-  stripCasts e0 = e0
 
 nonRepANFWorker _ e _ _ = return e
 {-# SCC nonRepANFWorker #-}

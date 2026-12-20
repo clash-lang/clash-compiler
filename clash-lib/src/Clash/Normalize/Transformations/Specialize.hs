@@ -74,7 +74,8 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst
 import Clash.Core.Term
   ( Term(..), TickInfo, collectArgs, collectArgsTicks, collectTicks, mkApps, mkTmApps, mkTicks, patIds, Bind(..)
-  , patVars, mkAbstraction, PrimInfo(..), WorkInfo(..), IsMultiPrim(..), PrimUnfolding(..))
+  , patVars, mkAbstraction, PrimInfo(..), WorkInfo(..), IsMultiPrim(..), PrimUnfolding(..)
+  , stripCastsAndTicks, stripTicks)
 import Clash.Core.TermInfo (isLocalVar, isVar, isPolyFun)
 import Clash.Core.TyCon (TyConMap, tyConDataCons)
 import Clash.Core.Type
@@ -279,14 +280,8 @@ appPropWorker ctx@(TransformContext is _) node = case node of
 
   go _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
 
-  isCastOf v (Cast x _ _) = isCastOf' v x
-  isCastOf v (Tick _ x) = isCastOf v x
+  isCastOf v (stripTicks -> Cast (stripCastsAndTicks -> Var x) _ _) = v == x
   isCastOf _ _ = False
-
-  isCastOf' v (Cast x _ _) = isCastOf' v x
-  isCastOf' v (Tick _ x) = isCastOf' v x
-  isCastOf' v (Var x) = v == x
-  isCastOf' _ _ = False
 
   -- Merge back-to-back casts on the function part of an application; the
   -- push rules below can then push a single cast in one go, and inverse
