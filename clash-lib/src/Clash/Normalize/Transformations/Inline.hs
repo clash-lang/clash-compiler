@@ -696,8 +696,9 @@ inlineNonRep ctx e =
 -- It sets the changed flag in the NormalizeSession if it successfully inlines
 -- a binder.
 inlineNonRepWorker :: HasCallStack => Term -> NormalizeSession Term
-inlineNonRepWorker e@(Case scrut altsTy alts)
-  | (Var f, args,ticks) <- collectArgsTicks scrut
+inlineNonRepWorker e@(Case scrut0 altsTy alts)
+  | (scrut, recast) <- peelCasts scrut0
+  , (Var f, args,ticks) <- collectArgsTicks scrut
   , isGlobalId f
   = do
     (cf,_)    <- Lens.use curFun
@@ -736,9 +737,14 @@ inlineNonRepWorker e@(Case scrut altsTy alts)
           let scrutBody0 = mkTicks (bindingTerm b) (mkInlineTick f : ticks)
           let scrutBody1 = mkApps scrutBody0 args
 
-          changed $ Case scrutBody1 altsTy alts
+          changed $ Case (recast scrutBody1) altsTy alts
       _ ->
         return e
+ where
+  -- The subject can be cast, e.g. to unwrap a newtype
+  peelCasts = \case
+    Cast x from to -> let (x1, f) = peelCasts x in (x1, \y -> Cast (f y) from to)
+    x -> (x, id)
 
 inlineNonRepWorker e = pure e
 {-# SCC inlineNonRepWorker #-}
@@ -842,7 +848,7 @@ inlineCastNonRepWorker (TransformContext is0 _) e (collectArgsTicks -> (Var f, a
           cyclic <- if isRec then pure True else do
             (cf,_) <- Lens.use curFun
             originReachableFrom f cf
-          if cyclic then inlinePath b else do
+          if cyclic then inlineNonRecursive isRec b else do
           let tmArgs = [Left tm | Left tm <- args]
               key = (f, length args, Right (foldr mkFunTy (mkFunTy from to) tyArgs))
           wrapM <- Map.lookup key <$> Lens.use (extra.specialisationCache)
