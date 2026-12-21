@@ -41,11 +41,12 @@ import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad.Extra (orM)
 import qualified Control.Monad.Writer as Writer (listen)
-import Data.Bifunctor (bimap)
+import Data.Bifunctor (bimap, first)
 import Data.Coerce (coerce)
 import qualified Data.Either as Either
 import Data.Functor.Const (Const(..))
 import qualified Data.Map.Strict as Map
+import qualified Data.Maybe as Maybe
 import qualified Data.Monoid as Monoid (getAny)
 import qualified Data.Set.Ordered as OSet
 import qualified Data.Set.Ordered.Extra as OSet
@@ -72,16 +73,17 @@ import Clash.Core.Name
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst
 import Clash.Core.Term
-  ( Term(..), TickInfo, collectArgs, collectArgsTicks, mkApps, mkTmApps, mkTicks, patIds, Bind(..)
-  , patVars, mkAbstraction, PrimInfo(..), WorkInfo(..), IsMultiPrim(..), PrimUnfolding(..))
+  ( Term(..), TickInfo, collectArgs, collectArgsTicks, collectTicks, mkApps, mkTmApps, mkTicks, patIds, Bind(..)
+  , patVars, mkAbstraction, PrimInfo(..), WorkInfo(..), IsMultiPrim(..), PrimUnfolding(..)
+  , stripCastsAndTicks, stripTicks)
 import Clash.Core.TermInfo (isLocalVar, isVar, isPolyFun)
 import Clash.Core.TyCon (TyConMap, tyConDataCons)
 import Clash.Core.Type
-  (LitTy(NumTy), Type(LitTy,VarTy), applyFunTy, splitTyConAppM, normalizeType
-  , mkPolyFunTy, mkTyConApp)
+  (LitTy(NumTy), Type(LitTy,VarTy), applyFunTy, splitFunTy
+  , splitTyConAppM, normalizeType, mkPolyFunTy, mkTyConApp)
 import Clash.Core.TysPrim
-import Clash.Core.Util (listToLets)
-import Clash.Core.Var (Var(..), Id, TyVar, mkTyVar)
+import Clash.Core.Util (castEqType, listToLets, mkCast, pushCastArg)
+import Clash.Core.Var (Var(..), Id, TyVar, isLocalId, mkTyVar)
 import Clash.Core.VarEnv
   ( InScopeSet, extendInScopeSet, extendInScopeSetList
   , lookupVarEnv, mkInScopeSet, mkVarSet, unionInScope, elemVarSet)
@@ -94,7 +96,7 @@ import Clash.Rewrite.StrategyDSL
   , toTransformation
   )
 import Clash.Rewrite.Types
-  ( TransformContext(..), bindings, censor, curFun, extra, tcCache
+  ( TransformContext(..), bindings, censor, curFun, extra, keepCasts, tcCache
   , workFreeBinders, debugOpts, topEntities, specializationLimit)
 import Clash.Rewrite.Util
   ( mkBinderFor, mkDerivedName, mkFunction, mkTmBinderFor, setChanged, changed
@@ -103,7 +105,8 @@ import Clash.Rewrite.WorkFree (isWorkFree)
 import Clash.Normalize.Types
   ( NormRewrite, NormalizeSession, specialisationCache, specialisationHistory)
 import Clash.Normalize.Util
-  (constantSpecInfo, csrFoundConstant, csrNewBindings, csrNewTerm)
+  ( constantSpecInfo, csrFoundConstant, csrNewBindings, csrNewTerm
+  , recordBinderOrigin)
 import Clash.Unique (Unique)
 import Clash.Util (ClashException(..))
 
@@ -217,7 +220,11 @@ appPropWorker ctx@(TransformContext is _) node = case node of
   go is0 (Lam v e) (Left arg:args) ticks = do
     setChanged
     bndrs <- Lens.use bindings
-    orM [pure (isVar arg), isWorkFree workFreeBinders bndrs arg] >>= \case
+    keep <- Lens.view keepCasts
+    -- A function that only casts its argument, as 'bundle' and 'unbundle' are
+    -- translated to, uses its argument once: no need to let-bind it.
+    let castsArgument = keep && isCastOf v e
+    orM [pure (castsArgument || isVar arg), isWorkFree workFreeBinders bndrs arg] >>= \case
       True ->
         let subst = extendIdSubst (mkSubst is0) v arg in
         (`mkTicks` ticks) <$> go is0 (substTm "appProp.AppLam" subst e) args []
@@ -264,7 +271,52 @@ appPropWorker ctx@(TransformContext is _) node = case node of
     setChanged
     go is0 e args (sp:ticks)
 
+  -- Casts are only pushed past arguments when all casts are kept
+  go is0 fun@(Cast {}) args@(_:_) ticks = do
+    keep <- Lens.view keepCasts
+    if keep
+      then goCast is0 fun args ticks
+      else return (mkApps (mkTicks fun ticks) args)
+
   go _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
+
+  isCastOf v (stripTicks -> Cast (stripCastsAndTicks -> Var x) _ _) = v == x
+  isCastOf _ _ = False
+
+  -- Merge back-to-back casts on the function part of an application; the
+  -- push rules below can then push a single cast in one go, and inverse
+  -- casts (e.g. from eta-expanding through a newtype of a function type)
+  -- disappear.
+  goCast is0 (Cast (collectTicks -> (Cast e fromI toI, ticksI)) from to) args@(_:_) ticks = do
+    tcm <- Lens.view tcCache
+    if castEqType tcm toI from
+      then do
+        setChanged
+        go is0 (mkCast tcm (mkTicks e ticksI) fromI to) args ticks
+      else
+        return (mkApps (mkTicks (Cast (mkTicks (Cast e fromI toI) ticksI) from to) ticks) args)
+
+  -- Push and TPush rules: move a cast between function or forall types past
+  -- an argument, see 'pushCastArg'
+  goCast is0 (Cast e from to) (arg:args) ticks = do
+    tcm <- Lens.view tcCache
+    case pushCastArg tcm from to arg of
+      Just (arg1, from1, to1) -> do
+        setChanged
+        go is0 (mkCast tcm (mkApps e [arg1]) from1 to1) args ticks
+      -- The body of a binder whose result is a newtype of a function type is
+      -- eta-expanded through the newtype. Where such a body is inlined, a
+      -- lambda ends up under the cast that unwraps the newtype.
+      Nothing
+        | Left _ <- arg
+        , Nothing <- splitFunTy tcm from
+        , Just _ <- splitFunTy tcm to
+        , (Lam {}, _) <- collectTicks e -> do
+        setChanged
+        go is0 (mkCast tcm e (inferCoreTypeOf tcm e) to) (arg:args) ticks
+      Nothing -> return (mkApps (mkTicks (Cast e from to) ticks) (arg:args))
+
+  goCast _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
 
   goAlt is0 args0 (p,e) = do
     let (tvs,ids) = patIds p
@@ -456,13 +508,21 @@ specialize' (TransformContext is0 _) e (Var f, args, ticks) specArgIn = do
         in  changed (mkApps (mkTicks (Var f{varType = newVarTy}) ticks) args)
   else do -- NondecreasingIndentation
 
-  let specArg = bimap (normalizeTermTypes tcm) (normalizeType tcm) specArgIn
+  keep <- Lens.view keepCasts
+  -- When casts are kept, the types in the argument are not normalized: that
+  -- would rewrite one of the types of a cast, but not the types of the casts
+  -- next to it, after which they no longer line up.
+  let specArg
+        | keep = specArgIn
+        | otherwise = bimap (normalizeTermTypes tcm) (normalizeType tcm) specArgIn
       -- Create binders and variable references for free variables in 'specArg'
       -- (specBndrsIn,specVars) :: ([Either Id TyVar], [Either Term Type])
       (specBndrsIn,specVars) = specArgBndrsAndVars specArg
       argLen  = length args
       specBndrs :: [Either Id TyVar]
-      specBndrs = map (Lens.over Lens._Left (normalizeId tcm)) specBndrsIn
+      specBndrs
+        | keep = specBndrsIn
+        | otherwise = map (first (normalizeId tcm)) specBndrsIn
 
       -- See Note [ticks and specialization] and
       -- Note [bignum literals and specialization]
@@ -507,6 +567,21 @@ specialize' (TransformContext is0 _) e (Var f, args, ticks) specArgIn = do
                                        (mkBinderFor is0 tcm)
                                        (existingNames ++ newNames)
                                        args
+              -- Abstracting over the type arguments (replacing them with
+              -- fresh type variables) can produce an ill-typed body when a
+              -- term argument is consumed by an instantiated type variable,
+              -- e.g. @f :: forall a. Int -> a@ instantiated at a function
+              -- type and applied beyond its visible arity. Leave such terms
+              -- alone: after 'typeSpec' has specialized away the type
+              -- arguments, specializing on the term argument succeeds.
+              if keep && Maybe.isNothing (applyTypeToArgsM tcm (coreTypeOf f) (argVars ++ [specArg]))
+              then do
+                traceIf (hasTransformationInfo AppliedTerm opts)
+                  ("Not specializing " ++ showPpr (varName f) ++
+                   ": a term argument is applied to a type variable") $
+                  return e
+              else do -- NondecreasingIndentation
+
               -- Determine name the resulting specialized function, and the
               -- form of the specialized-on argument
               (newName, inl', specArg') <- case specArg of
@@ -550,8 +625,12 @@ specialize' (TransformContext is0 _) e (Var f, args, ticks) specArgIn = do
                     else return (varName f, inl, specArg)
                 _ -> return (varName f, inl, specArg)
               -- Create specialized functions
-              let newBody = mkAbstraction (mkApps bodyTm (argVars ++ [specArg'])) (boundArgs ++ specBndrs)
+              let (specArg1, specBndrs1)
+                    | keep = keepParameterName (drop argLen existingNames) specArg' specBndrs
+                    | otherwise = (specArg', specBndrs)
+                  newBody = mkAbstraction (mkApps bodyTm (argVars ++ [specArg1])) (boundArgs ++ specBndrs1)
               newf <- mkFunction newName sp inl' newBody
+              recordBinderOrigin newf f
               -- Remember specialization
               (extra.specialisationHistory) %= UniqMap.insertWith (+) f 1
               (extra.specialisationCache)  %= Map.insert (f,argLen,specAbs) newf
@@ -575,6 +654,29 @@ specialize' (TransformContext is0 _) e (Var f, args, ticks) specArgIn = do
 
     stripMods :: Text.Text -> Text.Text
     stripMods = Text.takeWhileEnd (/= '.')
+
+    -- A parameter that is specialized on a cast of a variable is still a
+    -- parameter of the new function. Give it the name it has in the old
+    -- function, instead of the name of the variable at the call site.
+    keepParameterName
+      :: [Name a]
+      -- ^ Names of the parameters of the old function, starting at the one
+      -- that is specialized
+      -> Either Term Type
+      -> [Either Id TyVar]
+      -> (Either Term Type, [Either Id TyVar])
+    keepParameterName (parameter:_) (Left arg) bndrs
+      | (Cast arg1 ty1 ty2, ticks1) <- collectTicks arg
+      , (Var x, ticks2) <- collectTicks arg1
+      , isLocalId x
+      = let
+          x1 = x {varName = (varName x) { nameOcc = nameOcc parameter
+                                         , nameSort = nameSort parameter }}
+          rename v = if v == x then x1 else v
+        in
+          ( Left (mkTicks (Cast (mkTicks (Var x1) ticks2) ty1 ty2) ticks1)
+          , map (first rename) bndrs )
+    keepParameterName _ arg bndrs = (arg, bndrs)
 
     collectBndrsMinusApps :: Term -> [Name a]
     collectBndrsMinusApps = reverse . go []

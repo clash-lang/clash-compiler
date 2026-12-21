@@ -382,6 +382,10 @@ collectGlobals is0 substitution seen (Tick t e) = do
   (e1,is1,collected) <- collectGlobals is0 substitution seen e
   return (Tick t e1, is1, collected)
 
+collectGlobals is0 substitution seen (Cast e from to) = do
+  (e1,is1,collected) <- collectGlobals is0 substitution seen e
+  return (Cast e1 from to, is1, collected)
+
 collectGlobals is0 _ _ e = return (e,is0,[])
 
 -- | Collect 'CaseTree's for (potentially) disjoint applications of globals out

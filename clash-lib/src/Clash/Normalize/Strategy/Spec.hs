@@ -88,7 +88,21 @@ constantPropagationSpec =
   dec >->
   conSpec
   where
-    etaTL              = pass "etaTL" 'etaExpansionTL !-> topdown appProp
+    -- Eta-expanding through a newtype of a function type introduces casts
+    -- and new application redexes. Run the propagation and cast
+    -- transformations to a fixpoint afterwards: a single
+    -- appProp/elimCastCast pass is not enough to dissolve e.g.
+    -- @(case .. of alt -> (letrec .. in λx.e) ▷ co) arg@, and leftovers
+    -- with inner lambdas trip up ANF. Note that this deliberately does not
+    -- include the inlining transformations: inlining at this point changes
+    -- normalization outcomes for terms untouched by 'etaExpansionTL'.
+    etaTL              = pass "etaTL" 'etaExpansionTL !->
+                         topdownFix (chain [ appProp
+                                           , bindConstantVar
+                                           , caseCast
+                                           , letCast
+                                           , elimCastCast
+                                           ])
     -- The outer repeatR is still needed: inlineNR is a full traversal whose
     -- results can only be processed by re-running the top-down chain from the
     -- new root.
@@ -127,6 +141,7 @@ constantPropagationSpec =
       , splitCastWork
       , argCastSpec
       , inlineCast
+      , inlineCastNonRep
       , elimCastCast
       ]
 
@@ -202,6 +217,13 @@ flattenSpec =
            topdownFix (chain [ named "appProp" appProp
                              , bindConstantVar
                              , caseCon
+                             -- Inlining a binder that was not normalized (due
+                             -- to a non-representable result type) exposes
+                             -- casts; clean them up.
+                             , caseCast
+                             , letCast
+                             , inlineCastNonRep
+                             , elimCastCast
                              ])) !->
   bottomup deadCode >-> -- See #3407
   letTL >->

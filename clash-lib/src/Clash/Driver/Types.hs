@@ -410,6 +410,12 @@ data ClashOpts = ClashOpts
   -- investigating bugs, because it will make log output deterministic.
   --
   -- Command line flag: -fclash-no-concurrent-topentity-compilation
+  , opt_keepCasts :: Bool
+  -- ^ Keep the casts of GHC Core, and don't treat newtypes and @Signal@ as
+  -- synonyms of the type they wrap. Disabling this brings back the behavior
+  -- of Clash 1.10 and older.
+  --
+  -- Command line flag: -fclash-no-keep-casts
   , opt_debugManifestHash :: Bool
   -- ^ Emit a @__debug_hash@ field in @clash-manifest.json@ containing the
   -- SHA256 of each input that feeds into the top-level @hash@. This is a
@@ -458,6 +464,7 @@ defClashOpts
   --      https://github.com/clash-lang/clash-compiler/issues/2762.
   , opt_ignoreBrokenGhcs    = unsafeLookupEnvBool "CLASH_IGNORE_BROKEN_GHCS" False
   , opt_concurrentTopEntities = True
+  , opt_keepCasts           = True
   , opt_debugManifestHash   = False
   }
 

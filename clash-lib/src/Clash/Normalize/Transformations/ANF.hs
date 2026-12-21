@@ -47,10 +47,10 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst (deshadowLetExpr, freshenTm)
 import Clash.Core.Term
   ( Alt, CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..)
-  , collectArgs, collectTicks, mkTicks, partitionTicks, stripTicks)
-import Clash.Core.TermInfo (isCon, isLocalVar, isPrim, isVar)
+  , collectArgs, collectTicks, mkTicks, partitionTicks, stripCastsAndTicks)
+import Clash.Core.TermInfo (isCon, isLocalVar, isLocalVarCast, isPrim, isVar)
 import Clash.Core.TyCon (TyConMap)
-import Clash.Core.Type (Type, TypeView(..), coreView, tyView)
+import Clash.Core.Type (Type, TypeView(..), coreView, repView, tyView)
 import Clash.Core.Util (mkSelectorCase)
 import Clash.Core.Var (Id)
 import Clash.Core.VarEnv
@@ -62,7 +62,7 @@ import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Rewrite.Combinators (bottomupR)
 import Clash.Rewrite.StrategyDSL (Transformation, onApp, toTransformation)
 import Clash.Rewrite.Types
-  (Transform, TransformContext(..), tcCache)
+  (Transform, TransformContext(..), keepCasts, tcCache)
 import Clash.Rewrite.Util
   (changed, isUntranslatable, mkAltName, mkArgName, mkDerivedName, mkTmBinderFor)
 import Clash.Rewrite.WorkFree (isConstant, isConstantNotClockReset)
@@ -203,7 +203,7 @@ isSimIOTy
   -> Type
   -- ^ Type to check for IO-likeness
   -> Bool
-isSimIOTy tcm ty = case tyView (coreView tcm ty) of
+isSimIOTy tcm ty = case tyView (repView tcm ty) of
   TyConApp tcNm args
     | nameOcc tcNm == Text.showt ''SimIO
     -> True
@@ -266,11 +266,18 @@ isStateTokenTy tcm ty = case tyView (coreView tcm ty) of
 -- 1. Arguments with an untranslatable type: untranslatable expressions
 --    should be propagated down as far as possible
 --
--- 2. Local variables or constants: they don't add any work, so no reason
---    to let-bind to enable sharing
+-- 2. Local variables, casts of local variables, or constants: they don't add
+--    any work, so no reason to let-bind to enable sharing
 --
 -- 3. IO actions, the translation of IO actions to sequential HDL constructs
 --    depends on IO actions to be propagated down as far as possible.
+-- | Is a term a local variable? When casts are kept, a cast of a local
+-- variable counts as one too.
+workFreeVariable :: NormalizeSession (Term -> Bool)
+workFreeVariable = do
+  keep <- Lens.view keepCasts
+  pure (if keep then isLocalVarCast else isLocalVar)
+
 collectANF :: HasCallStack => NormRewriteW
 collectANF ctx e@(App appf arg)
   | (conVarPrim, args) <- collectArgs e
@@ -278,7 +285,8 @@ collectANF ctx e@(App appf arg)
   = do
     tcm <- Lens.view tcCache
     untranslatable <- lift (isUntranslatable False arg)
-    let localVar   = isLocalVar arg
+    isVariable <- lift workFreeVariable
+    let localVar   = isVariable arg
         constantNoCR = isConstantNotClockReset tcm arg
     -- See Note [ANF no let-bind]
     case (untranslatable,localVar || constantNoCR, isSimBind conVarPrim,arg) of
@@ -302,7 +310,8 @@ collectANF _ (Letrec binds body) = do
   tcm <- Lens.view tcCache
   let isSimIO = isSimIOTy tcm (inferCoreTypeOf tcm body)
   untranslatable <- lift (isUntranslatable False body)
-  let localVar = isLocalVar body
+  isVariable <- lift workFreeVariable
+  let localVar = isVariable body
   -- See Note [ANF no let-bind]
   if localVar || untranslatable || isSimIO
     then do
@@ -337,7 +346,8 @@ collectANF _ e@(Case _ _ [(DataPat dc _ _,_)])
   | nameOcc (dcName dc) == Text.showt '(:-) = return e
 
 collectANF ctx (Case subj ty alts) = do
-    let localVar = isLocalVar subj
+    isVariable <- lift workFreeVariable
+    let localVar = isVariable subj
     let isConstantSubj = isConstant subj
 
     (subj',subjBinders) <- if localVar || isConstantSubj
@@ -365,10 +375,11 @@ collectANF ctx (Case subj ty alts) = do
   where
     doAlt :: Bool -> Term -> Alt -> StateT ([LetBinding],InScopeSet) NormalizeSession Alt
     doAlt isSimIOAlt subj' alt@(DataPat dc exts xs,altExpr) | not (bindsExistentials exts xs) = do
-      let lv = isLocalVar altExpr
+      isVariable <- lift workFreeVariable
+      let lv = isVariable altExpr
       patSels <- Monad.zipWithM (doPatBndr subj' dc) xs [0..]
       let altExprIsConstant = isConstant altExpr
-      let usesXs (Var n) = any (== n) xs
+      let usesXs (stripCastsAndTicks -> Var n) = any (== n) xs
           usesXs _       = False
       -- See [ANF no let-bind]
       if or [isSimIOAlt, lv && (not (usesXs altExpr) || length alts == 1), altExprIsConstant]
@@ -386,7 +397,8 @@ collectANF ctx (Case subj ty alts) = do
           return (DataPat dc exts xs,Var altId)
     doAlt _ _ alt@(DataPat {}, _) = return alt
     doAlt isSimIOAlt _ alt@(pat,altExpr) = do
-      let lv = isLocalVar altExpr
+      isVariable <- lift workFreeVariable
+      let lv = isVariable altExpr
       let altExprIsConstant = isConstant altExpr
       -- See [ANF no let-bind]
       if isSimIOAlt || lv || altExprIsConstant
@@ -462,7 +474,9 @@ nonRepANFWorker ctx@(TransformContext is0 _) e appConPrim arg
   , isCon conPrim || isPrim conPrim
   = do
     untranslatable <- isUntranslatable False arg
-    case (untranslatable,stripTicks arg) of
+    -- The shape checks must look through casts, e.g. a lambda argument to a
+    -- higher-order primitive may be cast between function types.
+    case (untranslatable,stripCastsAndTicks arg) of
       (True,Let binds body) ->
         -- This is a situation similar to Note [CaseLet deshadow]
         let (binds1,body1) = deshadowLetExpr is0 binds body

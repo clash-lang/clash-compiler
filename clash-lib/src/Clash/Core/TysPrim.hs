@@ -193,6 +193,7 @@ integerPrimTc =
       , tyConArity = 0
       , algTcRhs = rhs
       , isClassTc = False
+      , tyConTransparent = False
       , tyConFamilyInst = Nothing
       }
 
@@ -237,6 +238,7 @@ naturalPrimTc =
       , tyConArity = 0
       , algTcRhs = rhs
       , isClassTc = False
+      , tyConTransparent = False
       , tyConFamilyInst = Nothing
       }
 charPrimTc    = liftedPrimTC charPrimTyConName

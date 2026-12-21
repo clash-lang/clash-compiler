@@ -62,7 +62,7 @@ import           Clash.Core.Name                  (Name (..), NameSort (..))
 import           Clash.Core.Term
   (Term (..), collectArgs, collectArgsTicks, collectBndrs, mkApps, mkTicks,
    walkTerm)
-import           Clash.Core.Type                  (Type, splitCoreFunForallTy)
+import           Clash.Core.Type                  (Type, splitRepFunForallTy)
 import           Clash.Core.Util                  (renameIds)
 import           Clash.Core.TyCon (TyConMap)
 import           Clash.Core.Type                  (isFunTy, isPolyTy)
@@ -154,6 +154,8 @@ runNormalization env supply globals typeTrans peEval eval rcsMap topEnts =
                   normalization
                   constantPropagation
                   HashMap.empty -- workFreeAppCache
+                  emptyVarEnv -- binderOrigin
+                  Map.empty   -- originReachable
 
 normalize
   :: [Id]
@@ -202,7 +204,7 @@ normalize' nm = do
                          |]
         in throw (ClashException sp msg msgExtra)
 
-      let (args,resTy) = splitCoreFunForallTy tcm ty1
+      let (args,resTy) = splitRepFunForallTy tcm ty1
           isTopEnt = nm `elemVarSet` topEnts
           isFunction = not $ null $ rights args
 
@@ -359,12 +361,17 @@ nameArgsAfterParams bndrs toInline tm
     (Var f, args) | Just params <- lookupVarEnv f userParams ->
       Just
         [ (y, p)
-        | (Var y, p) <- zip (lefts args) params
+        | (argVar -> Just y, p) <- zip (lefts args) params
         , isLocalId y
         , nameSort (varName y) == System
         , nameSort (varName p) == User
         ]
     _ -> Nothing
+
+  -- A variable that is cast is still passed to the parameter
+  argVar (Var y) = Just y
+  argVar (Cast e _ _) = argVar e
+  argVar _ = Nothing
 
   rename y p =
     y {varName = (varName y) {nameOcc = nameOcc (varName p), nameSort = User}}

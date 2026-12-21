@@ -53,6 +53,10 @@ data TyCon
   , tyConArity  :: !Int         -- ^ Number of type arguments
   , algTcRhs    :: !AlgTyConRhs -- ^ DataCon definitions
   , isClassTc   :: !Bool        -- ^ Is this a class dictionary?
+  , tyConTransparent :: !Bool
+  -- ^ Does 'Clash.Core.Type.coreView' look through applications of this
+  -- TyCon? It sees a transparent newtype as its representation, and a
+  -- transparent data type as its last type argument.
   , tyConFamilyInst :: !(Maybe ([TyVar],Type))
   -- ^ Parameters and source family application of a data family instance.
   -- See Note [Data family representations] in Clash.Core.Type.

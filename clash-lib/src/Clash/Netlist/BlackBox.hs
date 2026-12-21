@@ -74,7 +74,8 @@ import           Clash.Core.Pretty             (showPpr)
 import           Clash.Core.Subst              (extendIdSubst, mkSubst, substTm)
 import           Clash.Core.Term               as C
   (IsMultiPrim (..), PrimInfo (..), Term (..), WorkInfo (..), collectArgs,
-   collectArgsTicks, collectBndrs, mkApps, PrimUnfolding(..))
+   collectArgsTicks, collectBndrs, collectTicks, mkApps, mkTicks, stripTicks,
+   PrimUnfolding(..))
 import           Clash.Core.TermInfo
 import           Clash.Core.Type               as C
   (Type (..), ConstTy (..), TypeView (..), mkFunTy, splitFunTys, tyView)
@@ -235,6 +236,9 @@ isLiteral e = case collectArgs e of
   (Data _, args)   -> all (either isLiteral (const True)) args
   (Prim _, args) -> all (either isLiteral (const True)) args
   (C.Literal _,_)  -> True
+  -- N.B. this is only about being a *literal*; whether the cast is sound for
+  -- the generated HDL is checked where the term is rendered.
+  (Cast e0 _ _, args) -> all (either isLiteral (const True)) (Left e0:args)
   _                -> False
 
 
@@ -282,6 +286,21 @@ mkArgument bbName bndr declType nArg e = do
         (Case scrut ty' [alt],[],_) -> do
           (projection,decls) <- mkProjection declType False (NetlistId bndr ty) scrut ty' alt
           return ((projection,hwTy,False),decls)
+        -- A cast can be dropped when both types have the same HDL
+        -- representation; see 'N.castHasSameRepr'.
+        (Cast e0 from to,[],ticks) -> do
+          sameRepr <- N.castHasSameRepr from to
+          reinterpretation <- N.castReinterpretation from to
+          if sameRepr
+            then mkArgument bbName bndr declType nArg (mkTicks e0 ticks)
+            else case reinterpretation of
+              Just _ | isVar (stripTicks e0) -> do
+                (exprN, decls) <- mkExpr False declType (NetlistId bndr ty) e
+                return ((exprN,hwTy,False),decls)
+              _ ->
+                let errMsg = $(curLoc) ++ "Forced to evaluate cast between types"
+                          ++ " with different HDL representations: " ++ eTyMsg
+                in  return ((Identifier (error errMsg) Nothing, hwTy, False), [])
         (Let _bnds _term, [], _ticks) -> do
           (exprN, letDecls) <- mkExpr False declType (NetlistId bndr ty) e
           return ((exprN,hwTy,False),letDecls)
@@ -1097,6 +1116,20 @@ mkFunInput
        ,[((TextS.Text,TextS.Text),BlackBox)]
        ,BlackBoxContext)
       ,[Declaration])
+-- A cast can be dropped when both types have the same HDL representation;
+-- see 'N.castHasSameRepr'. Function types are never translatable, so a cast
+-- between two function types is always dropped here.
+mkFunInput parentName declType resId (collectTicks -> (Cast e from to, ticks0)) = do
+  sameRepr <- N.castHasSameRepr from to
+  if sameRepr
+    then mkFunInput parentName declType resId (mkTicks e ticks0)
+    else error ($(curLoc) ++ "Cannot make function input for cast between types with different HDL representations: " ++ showPpr (Cast e from to))
+
+-- A cast in function position has no HDL significance; see the
+-- corresponding case in 'N.mkExpr'.
+mkFunInput parentName declType resId (collectArgsTicks -> (Cast e _ _, args@(_:_), ticks)) =
+  mkFunInput parentName declType resId (mkApps (mkTicks e ticks) args)
+
 mkFunInput parentName declType resId e =
  let (appE,args,ticks) = collectArgsTicks e
  in  withTicks ticks $ \tickDecls -> do

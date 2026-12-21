@@ -1,7 +1,7 @@
 {-|
   Copyright   :  (C) 2012-2016, University of Twente,
                           2017, Google Inc.
-                     2021-2024, QBayLogic B.V.
+                     2021-2024,2026, QBayLogic B.V.
   License     :  BSD2 (see the file LICENSE)
   Maintainer  :  QBayLogic B.V. <devops@qbaylogic.com>
 
@@ -37,6 +37,7 @@ module Clash.Core.Term
   , Alt
   , TickInfo (..)
   , stripTicks
+  , stripCastsAndTicks
   , stripAllTicks
   , partitionTicks
   , NameMod (..)
@@ -50,6 +51,8 @@ module Clash.Core.Term
   , isLambdaBodyCtx
   , isTickCtx
   , walkTerm
+  , AppArg (..)
+  , collectAppArgs
   , collectArgs
   , collectArgsTicks
   , collectTicks
@@ -319,6 +322,12 @@ stripTicks :: Term -> Term
 stripTicks (Tick _ e) = stripTicks e
 stripTicks e = e
 
+-- | Remove the casts and ticks wrapped around a term
+stripCastsAndTicks :: Term -> Term
+stripCastsAndTicks (Cast e _ _) = stripCastsAndTicks e
+stripCastsAndTicks (Tick _ e) = stripCastsAndTicks e
+stripCastsAndTicks e = e
+
 -- | Like 'stripTicks' but removes all ticks from subexpressions.
 stripAllTicks :: Term -> Term
 stripAllTicks = go
@@ -335,6 +344,36 @@ stripAllTicks = go
 
   goBinds (NonRec i x) = NonRec i (go x)
   goBinds (Rec ixs) = Rec (fmap go <$> ixs)
+
+-- | A single layer of a nested application: a term or type argument, or a
+-- tick or cast wrapped around the function part of an application.
+--
+-- Where 'collectArgs' can only look through ticks, an @['AppArg']@ as
+-- collected by 'collectAppArgs' also records the casts encountered between a
+-- function and its arguments. Cast layers can subsequently be floated
+-- outwards with 'Clash.Core.Util.squashArgs', which implements the push rules
+-- from \"System FC with Explicit Kind Equality\" (Weirich et al., ICFP '13).
+data AppArg
+  = CastCtx Type Type
+  -- ^ The function part was cast from the first to the second type
+  | TickCtx TickInfo
+  -- ^ The function part was annotated with a tick
+  | TypeArg Type
+  -- ^ The function part was applied to a type
+  | TermArg Term
+  -- ^ The function part was applied to a term
+  deriving (Show, Generic, NFData, Binary)
+
+-- | Like 'collectArgsTicks', but also collects the casts between a function
+-- and its arguments. The returned list is ordered innermost-first.
+collectAppArgs :: Term -> (Term, [AppArg])
+collectAppArgs = go []
+ where
+  go args (App e1 e2)    = go (TermArg e2:args) e1
+  go args (TyApp e t)    = go (TypeArg t:args) e
+  go args (Tick s e)     = go (TickCtx s:args) e
+  go args (Cast e t1 t2) = go (CastCtx t1 t2:args) e
+  go args e              = (e, args)
 
 -- | Split a (Type)Application in the applied term and it arguments
 collectArgs :: Term -> (Term, [Either Term Type])

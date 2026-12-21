@@ -67,11 +67,6 @@ data ClashWarning
   -- Haskell definition doesn't use.
   --
   -- Flag: @-Wclash-primitive-definition@
-  | WarnCastSpecialization
-  -- ^ A function is specialized on a non work-free cast, possibly duplicating
-  -- work.
-  --
-  -- Flag: @-Wclash-cast-specialization@
   | WarnIntegerNarrowing
   -- ^ A @toInteger@ conversion narrows its argument to the width of 'Int',
   -- possibly dropping most significant bits.
@@ -92,7 +87,6 @@ warningName = \case
   WarnDubiousPrimitive -> "clash-dubious-primitive"
   WarnNonSynthesizable -> "clash-non-synthesizable"
   WarnPrimitiveDefinition -> "clash-primitive-definition"
-  WarnCastSpecialization -> "clash-cast-specialization"
   WarnIntegerNarrowing -> "clash-integer-narrowing"
   WarnUnmatchableConstant -> "clash-unmatchable-constant"
 

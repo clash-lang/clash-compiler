@@ -66,7 +66,8 @@ import           Clash.Core.Subst
   (substTmEnv, aeqTerm, aeqType, extendIdSubst, mkSubst, substTm, eqTerm)
 import           Clash.Core.Term
 import           Clash.Core.TyCon            (TyConMap)
-import           Clash.Core.Type             (Type (..), normalizeType)
+import           Clash.Core.Type
+  (Type (..), normalizeType, stripAllAnnTypes)
 import           Clash.Core.Var
   (Id, IdScope (..), TyVar, Var (..), isGlobalId, mkGlobalId, mkLocalId, mkTyVar)
 import           Clash.Core.VarEnv
@@ -81,7 +82,8 @@ import           Clash.Driver.Types
   (TransformationInfo(..), DebugOpts(..), BindingMap, Binding(..), IsPrim(..),
   ClashEnv(..), ClashOpts(..), hasDebugInfo, isDebugging)
 import           Clash.Netlist.Types         (HWMap)
-import           Clash.Netlist.Util          (representableTypeState)
+import           Clash.Netlist.Util
+  (coreTypeToHWType, representableTypeState, stripFiltered)
 import           Clash.Pretty                (clashPretty, showDoc)
 import           Clash.Rewrite.Types
 import           Clash.Rewrite.WorkFree
@@ -538,6 +540,8 @@ tailCalls id_ = \case
     in  case scrutTl of
           Just 0 | all (/= Nothing) altsTl -> Just (sum (catMaybes altsTl))
           _ -> Nothing
+  Tick _ e -> tailCalls id_ e
+  Cast e _ _ -> tailCalls id_ e
   _ -> Just 0
 
 -- | Determines whether a function has the following shape:
@@ -831,6 +835,22 @@ isUntranslatableType stringRepresentable ty = do
   reprs <- Lens.view customReprs
   tcm <- Lens.view tcCache
   not <$> runWithHWTypeCache (representableTypeState tt reprs stringRepresentable tcm ty)
+
+-- | Do the two types of a cast have the same representation in HDL? Netlist
+-- generation ignores such a cast, so it doesn't have to be eliminated.
+isRepresentationPreservingCast
+  :: Type
+  -> Type
+  -> RewriteMonad extra Bool
+isRepresentationPreservingCast ty1 ty2 = do
+  tt <- Lens.view typeTranslator
+  reprs <- Lens.view customReprs
+  tcm <- Lens.view tcCache
+  hwTy1 <- runWithHWTypeCache (coreTypeToHWType tt reprs tcm (stripAllAnnTypes ty1))
+  hwTy2 <- runWithHWTypeCache (coreTypeToHWType tt reprs tcm (stripAllAnnTypes ty2))
+  pure $ case (hwTy1, hwTy2) of
+    (Right a, Right b) -> stripFiltered a == stripFiltered b
+    _ -> False
 
 normalizeTermTypes :: TyConMap -> Term -> Term
 normalizeTermTypes tcm e = case e of

@@ -1,7 +1,7 @@
 {-|
   Copyright  :  (C) 2012-2016, University of Twente,
                          2017, Google Inc.
-                         2022, QBayLogic B.V.
+                         2022,2026, QBayLogic B.V.
   License    :  BSD2 (see the file LICENSE)
   Maintainer :  QBayLogic B.V. <devops@qbaylogic.com>
 
@@ -70,6 +70,14 @@ data NormalizeState
   -- * Elem: the normalized body of @f@ applied to the arguments
   --
   -- See 'Clash.Normalize.Util.normalizeWorkFreeApp'.
+  , _binderOrigin :: VarEnv Id
+  -- ^ Maps binders created during normalization (specializations, cast
+  -- wrappers) to the *original* binder they derive from. Binders absent
+  -- from the map are their own origin. Used to detect recursion through
+  -- clones of the same original binder, which have different uniques.
+  , _originReachable :: Map (Id, Id) Bool
+  -- ^ Memoized verdicts of 'Clash.Normalize.Util.originReachableFrom',
+  -- keyed on binder origins.
   }
 
 Lens.makeLenses ''NormalizeState

@@ -134,6 +134,7 @@ isConstant e = case collectArgs e of
   (Prim _, args) -> all (either isConstant (const True)) args
   (Lam _ _, _)     -> isClosed e
   (Literal _,_)    -> True
+  (Cast e0 _ _, args) -> all (either isConstant (const True)) (Left e0:args)
   _                -> False
 
 isConstantNotClockReset :: TyConMap -> Term -> Bool
@@ -169,8 +170,9 @@ isWorkFreeClockOrResetOrEnable tcm e =
       -- This then ultimately leads to bad verilog names being generated as
       -- reported in: https://github.com/clash-lang/clash-compiler/issues/2845
       (Var v, []) -> Just (isLocalId v)
-      (Data _, [_dom, Left (stripTicks -> Data _)]) -> Just True -- For Enable True/False
+      (Data _, [_dom, Left (stripCastsAndTicks -> Data _)]) -> Just True -- For Enable True/False
       (Literal _,_) -> Just True
+      (Cast e0 _ _,[]) -> isWorkFreeClockOrResetOrEnable tcm e0
       _ -> Just False
   else
     Nothing
@@ -205,6 +207,7 @@ isWorkFreeIsh tcm e =
 
         (Lam _ _, _)       -> isClosed e
         (Literal _,_)      -> True
+        (Cast e0 _ _,args) -> all isWorkFreeIshArg (Left e0:args)
         _                  -> False
  where
   isWorkFreeIshArg = either (isWorkFreeIsh tcm) (const True)

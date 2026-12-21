@@ -59,22 +59,24 @@ import           Clash.Core.DataCon               (DataCon (..))
 import           Clash.Core.HasType
 import           Clash.Core.Literal               (Literal (..))
 import           Clash.Core.Name                  (Name(..), isIdentifierText)
+import           Clash.Core.HasFreeVars           (freeVarsOf)
 import           Clash.Core.Pretty                (showPpr)
+import           Clash.Core.Subst                 (extendIdSubstList, mkSubst, substTm)
 import           Clash.Core.Term
   (IsMultiPrim (..), PrimInfo (..), mpi_resultTypes,  Alt, Pat (..), Term (..),
    TickInfo (..), collectArgs, collectArgsTicks,
    collectTicks, mkApps, mkTicks, stripTicks)
 import qualified Clash.Core.Term                  as Core
-import           Clash.Core.TermInfo              (multiPrimInfo', splitMultiPrimArgs)
+import           Clash.Core.TermInfo              (isVar, multiPrimInfo', splitMultiPrimArgs)
 import           Clash.Core.Type
-  (Type (..), coreView1, splitFunForallTy, splitCoreFunForallTy)
+  (Type (..), coreView1, splitFunForallTy, splitRepFunForallTy)
 import           Clash.Core.TyCon                 (TyConMap)
 import           Clash.Core.TysPrim               (integerPrimTy, naturalPrimTy)
 import           Clash.Core.Util                  (splitShouldSplit)
 import           Clash.Core.Var                   (Id, Var (..), isGlobalId)
 import           Clash.Core.VarEnv
   (VarEnv, emptyInScopeSet, emptyVarEnv, extendVarEnv, lookupVarEnv,
-   lookupVarEnv')
+   lookupVarEnv', mkInScopeSet)
 import           Clash.Driver.Types               (BindingMap, Binding(..), ClashEnv(..), ClashOpts (..))
 import           Clash.Netlist.BlackBox
 import qualified Clash.Netlist.Id                 as Id
@@ -263,7 +265,7 @@ genComponentT compName0 componentExpr = do
 
   topEntityTM <- lookupVarEnv compName0 <$> Lens.use topEntityAnns
   let topAnnMM = topAnnotation <$> topEntityTM
-      topVarTypeM = snd . splitCoreFunForallTy tcm . coreTypeOf . topId <$> topEntityTM
+      topVarTypeM = snd . splitRepFunForallTy tcm . coreTypeOf . topId <$> topEntityTM
 
   seenIds <~ Lens.use seenComps
   (wereVoids,compInps,argWrappers,compOutps,resUnwrappers,binders,resultM) <-
@@ -313,8 +315,11 @@ genComponentT compName0 componentExpr = do
       u <- Lens.use usages
       return (ComponentMeta wereVoids sp ids u, component)
 
+-- | Declare the net of a let-binder. The attributes and the initial value of
+-- the net come from the expression assigned to it, also when that expression
+-- is cast.
 mkNetDecl :: (Id, Term) -> NetlistMonad [Declaration]
-mkNetDecl (id_,tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withTicks ticks $ \_ -> do
+mkNetDecl (id_,stripCastSpine -> tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withTicks ticks $ \_ -> do
 
   lAttrs <- Lens.view localAttrs
   hwTy0 <- unsafeCoreTypeToHWTypeM' $(curLoc) (coreTypeOf id_)
@@ -434,8 +439,24 @@ mkDeclarations'
   -> Term
   -- ^ RHS of the let-binder
   -> NetlistMonad [Declaration]
-mkDeclarations' declType bndr (collectTicks -> (Var v,ticks)) =
-  withTicks ticks (mkFunApp declType (Id.unsafeFromCoreId bndr) v [])
+-- A cast can be dropped when both types have the same HDL representation.
+-- Note that this is not a given: custom bit representations and
+-- width-changing coercions (e.g. @Index 256 ~ Integer@) yield casts between
+-- types whose representations differ.
+mkDeclarations' declType bndr e0@(collectTicks -> (Cast e from to,ticks)) = do
+  sameRepr <- castHasSameRepr from to
+  if sameRepr
+    then mkDeclarations' declType bndr (mkTicks e ticks)
+    else mkDeclarationsApp declType bndr e0
+
+mkDeclarations' declType bndr (collectTicks -> (Var v,ticks)) = do
+  hwTy <- unsafeCoreTypeToHWTypeM' $(curLoc) (coreTypeOf bndr)
+  keep <- opt_keepCasts <$> Lens.view clashOpts
+  -- No signal is declared for zero-width results, so don't assign to it
+  -- either.
+  if keep && isVoid hwTy
+    then return []
+    else withTicks ticks (mkFunApp declType (Id.unsafeFromCoreId bndr) v [])
 
 mkDeclarations' _declType _bndr e@(collectTicks -> (Case _ _ [],_)) = do
   (_,sp) <- Lens.use curCompNm
@@ -451,10 +472,24 @@ mkDeclarations' _declType _bndr e@(collectTicks -> (Case _ _ [],_)) = do
 mkDeclarations' declType bndr (collectTicks -> (Case scrut altTy (alt:alts@(_:_)),ticks)) =
   withTicks ticks (mkSelection declType (CoreId bndr) scrut altTy (alt :| alts))
 
-mkDeclarations' declType bndr app = do
+mkDeclarations' declType bndr app = mkDeclarationsApp declType bndr app
+
+-- | Generate the declarations for a let-binder whose RHS is an application or
+-- a cast that reinterprets bits.
+mkDeclarationsApp
+  :: HasCallStack
+  => DeclarationType
+  -> Id
+  -> Term
+  -> NetlistMonad [Declaration]
+mkDeclarationsApp declType bndr app = do
   let (appF,args0,ticks) = collectArgsTicks app
       (args,tyArgs) = partitionEithers args0
   case appF of
+    -- A cast in function position has no HDL significance; see the
+    -- corresponding case in 'mkExpr'.
+    Cast e _ _ | not (null args0) ->
+      mkDeclarations' declType bndr (mkApps (mkTicks e ticks) args0)
     Var f
       | null tyArgs ->
         withTicks ticks (mkFunApp declType (Id.unsafeFromCoreId bndr) f args)
@@ -894,11 +929,30 @@ mkExpr bbEasD declType bndr app =
       decls    <- concatMapM (uncurry (mkDeclarations' declType)) binders
       (bodyE,bodyDecls) <- mkExpr bbEasD declType bndr (mkApps (mkTicks body ticks) args)
       return (bodyE,netDecls ++ decls ++ bodyDecls)
+    -- A cast can be dropped when both types have the same HDL
+    -- representation; see 'castHasSameRepr'.
+    Cast e0 from to | null args -> do
+      sameRepr <- castHasSameRepr from to
+      if sameRepr
+        then mkExpr bbEasD declType bndr (mkTicks e0 ticks)
+        else castReinterpretation from to >>= \case
+          -- Different types of the same size, as for an @unsafeCoerce@:
+          -- reinterpret the bits.
+          Just (fromHwTy, toHwTy) | isVar (stripTicks e0) -> do
+            (e1, decls) <- mkExpr bbEasD declType bndr (mkTicks e0 ticks)
+            return (FromBv Nothing toHwTy (ToBv Nothing fromHwTy e1), decls)
+          _ -> invalid "cast between types with different HDL representations"
     Core.Literal _ -> invalid "application of literal"
     Let _ _ -> invalid "application of let"
     TyApp _ _ -> invalid "application of type application"
     Tick _ _ -> invalid "application of tick"
-    Cast _ _ _ -> invalid "application of cast"
+    -- A cast in function position has no HDL significance: functions do not
+    -- exist as values in HDL. By this stage only casts that cannot be pushed
+    -- into the arguments remain, e.g. between a newtype of a function type
+    -- (like clash-protocols' @Circuit@) and its underlying function type. The
+    -- component instantiation is fully determined by the head variable and
+    -- the collected arguments.
+    Cast e0 _ _ -> mkExpr bbEasD declType bndr (mkApps (mkTicks e0 ticks) args)
     Lam _ _ -> invalid "application of lambda"
     TyLam _ _ -> invalid "application of type lambda"
     App _ _ -> invalid "application of application"
@@ -919,14 +973,52 @@ mkProjection
   -> Alt
   -- ^ The field to be projected
   -> NetlistMonad (Expr, [Declaration])
+-- The alternative is not (a cast of) a variable, i.e. the term is not in
+-- A-normal form. This can happen when flattening inlines a binder that could
+-- not be normalized (e.g. one with a non-representable result type).
+-- Substitute the pattern variables with projections of the subject and compile
+-- the right-hand side as an expression.
+mkProjection declType mkDec bndr scrut altTy (pat@(DataPat _ exts xs), v)
+  | not (isProjectedVar (stripTicks v))
+  , not (bindsExistentials exts xs)
+  = do
+    tcm <- Lens.view tcCache
+    let assignTy = declTypeUsage declType
+        scrutTy = inferCoreTypeOf tcm scrut
+        is0 = mkInScopeSet (freeVarsOf (Case scrut scrutTy [(pat, v)]))
+        projOf x = Case scrut (coreTypeOf x) [(pat, Var x)]
+        subst = extendIdSubstList (mkSubst is0) [ (x, projOf x) | x <- xs ]
+        v' = substTm "mkProjection.nonVarAlt" subst v
+    (expr,decls) <- mkExpr False declType bndr v'
+    case bndr of
+      NetlistId nm _ | mkDec -> do
+        vHwTy <- unsafeCoreTypeToHWTypeM' $(curLoc) altTy
+        nm' <- Id.next nm
+        exprDecl <- mkInit declType assignTy nm' vHwTy expr
+        return (Identifier nm' Nothing, decls ++ exprDecl)
+      MultiId {} -> error "mkProjection: MultiId"
+      _ -> return (expr,decls)
+ where
+  isProjectedVar (Var _) = True
+  isProjectedVar (Cast (stripTicks -> Var _) _ _) = True
+  isProjectedVar _ = False
+
 mkProjection declType mkDec bndr scrut altTy alt@(pat,v) = do
   tcm <- Lens.view tcCache
   let assignTy = declTypeUsage declType
   let scrutTy = inferCoreTypeOf tcm scrut
       e = Case scrut scrutTy [alt]
   (_,sp) <- Lens.use curCompNm
-  varTm <- case v of
+  varTm <- case stripTicks v of
     (Var n) -> return n
+    -- A cast on the projected variable can be ignored when both sides have
+    -- the same HDL representation; see 'castHasSameRepr'.
+    (Cast (stripTicks -> Var n) from to) ->
+      castHasSameRepr from to >>= \case
+        True -> return n
+        False -> throw (ClashException sp ($(curLoc) ++
+                  "Not in normal form: RHS of case-projection is cast between types with different HDL representations:\n\n"
+                   ++ showPpr e) Nothing)
     _ -> throw (ClashException sp ($(curLoc) ++
                 "Not in normal form: RHS of case-projection is not a variable:\n\n"
                  ++ showPpr e) Nothing)

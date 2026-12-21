@@ -14,6 +14,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE MultiWayIf #-}
+{-# LANGUAGE NondecreasingIndentation #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE QuasiQuotes #-}
@@ -26,6 +27,8 @@ module Clash.Normalize.Transformations.Inline
   , inlineBndrsCleanup
   , inlineCast
   , inlineCastWorker
+  , inlineCastNonRep
+  , inlineCastNonRepWorker
   , inlineCleanup
   , inlineCleanupWorker
   , collapseRHSNoops
@@ -41,6 +44,7 @@ module Clash.Normalize.Transformations.Inline
   , inlineWorkFreeWorker
   ) where
 
+import Control.Lens ((%=))
 import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad ((>=>))
@@ -51,12 +55,14 @@ import Data.Default (Default(..))
 import Data.Either  (lefts, rights)
 import qualified Data.HashMap.Lazy as HashMap
 import qualified Data.List as List
+import qualified Data.Map.Strict as Map
 import qualified Data.Maybe as Maybe
 import qualified Data.Monoid as Monoid (Any(..))
 import qualified Data.Text as Text
 import qualified Data.Text.Extra as Text
 import GHC.Stack (HasCallStack)
 import GHC.BasicTypes.Extra (isNoInline)
+import GHC.Types.Basic (InlineSpec(..))
 
 import qualified Clash.Explicit.SimIO as SimIO
 import qualified Clash.Sized.Internal.BitVector as BV (Bit(Bit), BitVector(BV), xToBV)
@@ -64,47 +70,55 @@ import qualified Clash.Sized.Internal.BitVector as BV (Bit(Bit), BitVector(BV), 
 import Clash.Annotations.Primitive (extractPrim)
 import Clash.Core.DataCon (DataCon(..))
 import Clash.Core.FreeVars
-  (countFreeOccurances, freeLocalIds)
+  (countFreeOccurances, freeLocalIds, typeFreeVars)
 import Clash.Core.HasFreeVars
 import Clash.Core.HasType
-import Clash.Core.Name (Name(..), NameSort(..))
+import Clash.Core.Name
+  (Name(..), NameSort(..), appendToName, mkUnsafeInternalName)
 import Clash.Core.Pretty (PrettyOptions(..), showPpr, showPpr')
 import Clash.Core.Subst
 import qualified Clash.Core.Term as Term
 import Clash.Core.Term
-  ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..)
-  , bindToList, collectArgs, collectArgsTicks, collectTicks, mkApps , mkTicks
-  , stripTicks)
-import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
+  ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), TickInfo, WorkInfo(..)
+  , bindToList, collectArgs, collectArgsTicks, collectTicks, mkAbstraction
+  , mkApps , mkTicks, stripCastsAndTicks, stripTicks)
+import Clash.Core.TermInfo (isLocalVar, isLocalVarCast, termSizeSmallerThan)
+import Clash.Core.TyCon (AlgTyConRhs(..), TyCon(..), TyConMap)
 import Clash.Core.Type
-  (TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
+  (Type, TypeView(..), isClassTy, isPolyFunCoreTy, mkFunTy, normalizeType, splitFunTy
+  , tyView)
 import Clash.Core.Util (isSignalType, primUCo, renameIds)
+import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Core.Var (Id, Var(..), isGlobalId, isLocalId)
 import Clash.Core.VarEnv
   ( InScopeSet, VarEnv, VarSet, elemUniqInScopeSet, elemVarEnv, elemVarSet
   , eltsVarEnv, emptyVarEnv, extendInScopeSetList, extendVarEnv
   , foldlWithUniqueVarEnv', lookupVarEnv, lookupVarEnvDirectly, mkVarEnv, mkVarSet
-  , notElemVarSet, nullVarEnv, unionVarEnv, unionVarEnvWith, unitVarSet)
+  , notElemVarSet, nullVarEnv, unionVarEnv, unionVarEnvWith, unitVarEnv, unitVarSet)
 import Clash.Debug (trace)
 import Clash.Driver.Types (Binding(..))
 import Clash.Primitives.Types
   (CompiledPrimMap, Primitive(..), TemplateKind(..))
 import Clash.Rewrite.Combinators (allR)
 import Clash.Rewrite.StrategyDSL
-  ( Transformation, onAppNode, onLet, onTickNode, onTyAppNode, onVarNode
-  , toTransformation)
+  ( Transformation, onAppNode, onCast, onLet, onTickNode, onTyAppNode
+  , onVarNode, toTransformation)
 import Clash.Rewrite.Types
-  ( TransformContext(..), bindings, curFun, tcCache, topEntities
+  ( TransformContext(..), bindings, curFun, extra, keepCasts, tcCache
+  , topEntities
   , inlineConstantLimit, inlineFunctionLimit, inlineLimit
   , inlineWFCacheLimit, primitives)
 import Clash.Rewrite.Util
   ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
-  , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
+  , isRepresentationPreservingCast, isUntranslatable, isUntranslatableType
+  , isVoidWrapper, mkFunction, mkTmBinderFor, zoomExtra)
 import Clash.Rewrite.WorkFree (isWorkFreeIsh)
-import Clash.Normalize.Types (NormRewrite, NormalizeSession)
+import Clash.Normalize.Types
+  (NormRewrite, NormalizeSession, specialisationCache)
 import Clash.Normalize.Util
   ( addNewInline, alreadyInlined, isRecursiveBndr, mkInlineTick
-  , normalizeTopLvlBndr, normalizeWorkFreeApp)
+  , normalizeTopLvlBndr, normalizeWorkFreeApp, originReachableFrom
+  , recordBinderOrigin)
 import Clash.Unique (Unique)
 import Clash.Util (curLoc)
 import qualified Clash.Util.Interpolate as I
@@ -142,18 +156,22 @@ bindConstantVar =
 bindConstantVarWorker
   :: HasCallStack
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
-bindConstantVarWorker ctx node bind body
-  | Term.Rec xes <- bind
-  , renames <- userAliasRenames xes
-  , not (nullVarEnv renames)
-  = do
-    -- See 'userAliasRenames'
+bindConstantVarWorker ctx node bind body = do
+  keep <- Lens.view keepCasts
+  let
+    renames = case bind of
+      Term.Rec xes
+        | keep -> userAliasRenames xes `unionVarEnv` resultAliasRenames xes body
+        | otherwise -> userAliasRenames xes
+      _ -> emptyVarEnv
+  if nullVarEnv renames then
+    inlineBinders test ctx node bind body
+  else do
+    -- See 'userAliasRenames' and 'resultAliasRenames'
     let node1 = renameIds renames node
     case node1 of
       Let bind1 body1 -> changed =<< inlineBinders test ctx node1 bind1 body1
       _ -> error "bindConstantVar: renaming changed the shape of a let-expression"
-  | otherwise
-  = inlineBinders test ctx node bind body
   where
     TransformContext _ ctxFrames = ctx
     -- Variables bound by let-expressions enclosing this one
@@ -179,6 +197,12 @@ bindConstantVarWorker ctx node bind body
         , v `elemVarSet` enclosingLetBound
         -> return False
         | otherwise -> return (i `notElemFreeVars` e)
+      -- A cast of a local variable is an alias too. Don't inline it into the
+      -- body of the let-expression: 'topLet' would bind it again.
+      _ | isLocalVarCast e
+        -> do
+          keep <- Lens.view keepCasts
+          return (keep && i `notElemFreeVars` e && stripTicks body /= Var i)
       _    -> do
         (fn,_) <- Lens.use curFun
         -- Don't inline globally recursive calls, it prevents the
@@ -227,6 +251,27 @@ userAliasRenames xes =
   ]
  where
   bound = mkVarSet (map fst xes)
+
+-- | The result of a let-expression can be a compiler-named alias of a cast of
+-- a user-named variable, e.g. @result@ in:
+--
+-- > letrec
+-- >   acc = register# ...
+-- >   result = acc ▷ ...
+-- > in result
+--
+-- 'bindConstantVar' does not inline such an alias, so give it the user's
+-- name: it is the name the result would have had without the cast.
+resultAliasRenames :: [(Id, Term)] -> Term -> VarEnv Id
+resultAliasRenames xes (stripTicks -> Var u)
+  | nameSort (varName u) /= User
+  , Just e <- List.lookup u xes
+  , Var v <- stripCastsAndTicks e
+  , u /= v
+  , nameSort (varName v) == User
+  , v `elem` map fst xes
+  = unitVarEnv u (u {varName = (varName u) {nameOcc = nameOcc (varName v), nameSort = User}})
+resultAliasRenames _ _ = emptyVarEnv
 
 -- | Mark to track progress of 'reduceBindersCleanup'
 data Mark = Temp | Done | Rec
@@ -400,8 +445,9 @@ inlineCleanup = toTransformation "inlineCleanup" (onLet 'inlineCleanupWorker)
 inlineCleanupWorker
   :: HasCallStack
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
-inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = do
+inlineCleanupWorker (TransformContext is0 _) node (bindToList -> binds) body = do
   prims <- Lens.view primitives
+  keep <- Lens.view keepCasts
   -- For all let-bindings, count the number of times they are referenced.
   -- We only inline let-bindings which are referenced only once, otherwise
   -- we would lose sharing.
@@ -410,23 +456,27 @@ inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = 
       allOccs   = List.foldl' (unionVarEnvWith (+)) emptyVarEnv
                 $ map (snd.snd) bindsFvs
       bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
-      (il,keep) = List.partition (isInteresting allOccs prims bodyFVs)
-                                 bindsFvs
+      -- A cast doesn't change whether the expression it wraps is worth
+      -- inlining
+      stripCasts = if keep then stripCastsAndTicks else id
+      (il,keepBinds) =
+        List.partition (isInteresting stripCasts allOccs prims bodyFVs) bindsFvs
       keep'     = inlineBndrsCleanup is1 (mkVarEnv il) emptyVarEnv
-                $ map snd keep
+                $ map snd keepBinds
 
-  if | null il -> return  (Letrec binds body)
+  if | null il -> return node
      | null keep' -> changed body
      | otherwise -> changed (Letrec keep' body)
   where
     -- Determine whether a let-binding is interesting to inline
     isInteresting
-      :: VarEnv Int
+      :: (Term -> Term)
+      -> VarEnv Int
       -> CompiledPrimMap
       -> VarSet
       -> (Id,((Id, Term), VarEnv Int))
       -> Bool
-    isInteresting allOccs prims bodyFVs (id_,((_,(fst.collectArgs) -> tm),_))
+    isInteresting stripCasts allOccs prims bodyFVs (id_,((_,(fst.collectArgs.stripCasts) -> tm),_))
       -- Try to keep user defined names, but inline names generated by GHC or
       -- Clash. For example, if a user were to write:
       --
@@ -454,10 +504,11 @@ inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = 
             -> True
             | otherwise
             -> primName pInfo `elem` ["Clash.Explicit.SimIO.bindSimIO#"]
-          -- Projections out of a variable are work-free, so duplicating them
-          -- is fine. Other subjects might do work, e.g. instantiate a
-          -- component, so only inline those if they are used once.
-          Case (stripTicks -> Var _) _ [_] -> True
+          -- Projections out of a (cast of a) variable are work-free, so
+          -- duplicating them is fine. Other subjects might do work, e.g.
+          -- instantiate a component, so only inline those if they are used
+          -- once.
+          Case (stripTicks . stripCasts . stripTicks -> Var _) _ [_] -> True
           Case _ _ [_]
             | Just occ <- lookupVarEnv id_ allOccs
             , occ < 2
@@ -498,7 +549,7 @@ inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = 
             -> True
           _ -> False
 
-    isInteresting _ _ _ _ = False
+    isInteresting _ _ _ _ _ = False
 {-# SCC inlineCleanupWorker #-}
 
 {- [Note] relation `collapseRHSNoops` and `inlineCleanup`
@@ -538,16 +589,22 @@ collapseRHSNoopsWorker _ letrec letBind body = do
     runCollapseNoop orig =
       runMaybeT (collapseNoop orig) >>= Maybe.maybe (return orig) changed
 
-    collapseNoop (iD,term) = do
+    collapseNoop (iD,term0) = do
+      -- The application can be cast, e.g. from a vector to a signal of it
+      let (term, recast) = peelCasts term0
       (Prim info,args) <- return $ collectArgs term
       identity         <- getIdentity info $ lefts args
-      collapsed        <- collapseToIdentity iD identity
-      return (iD,collapsed)
+      collapsed        <- collapseToIdentity term identity
+      return (iD,recast collapsed)
 
-    collapseToIdentity iD identity = do
+    peelCasts = \case
+      Cast x from to -> let (x1, f) = peelCasts x in (x1, \y -> Cast (f y) from to)
+      x -> (x, id)
+
+    collapseToIdentity term identity = do
       tcm <- Lens.view tcCache
       let aTy = inferCoreTypeOf tcm identity
-          bTy = coreTypeOf iD
+          bTy = inferCoreTypeOf tcm term
       return $ primUCo `TyApp` aTy `TyApp` bTy `App` identity
 
     getIdentity primInfo termArgs = do
@@ -566,7 +623,29 @@ collapseRHSNoopsWorker _ letrec letBind body = do
       isNoop $ bindingTerm binding
     isNoop (Prim PrimInfo{primWorkInfo=WorkIdentity _ []}) = return True
     isNoop (Lam x e) = isNoopApp x (collectArgs e)
+    isNoop (Cast e from to) = do
+      sameRepresentation <- lift (preservesRepresentation from to)
+      if sameRepresentation then isNoop e else return False
+    -- An instantiated type abstraction, such as a class method
+    isNoop e@(TyApp {}) = case dropTypeBetas e of
+      TyApp {} -> return False
+      e1 -> isNoop e1
     isNoop _ = return False
+
+    -- Function types have no HDL representation: compare their parts
+    preservesRepresentation from to = do
+      tcm <- Lens.view tcCache
+      case (splitFunTy tcm from, splitFunTy tcm to) of
+        (Just (argFrom, resFrom), Just (argTo, resTo)) ->
+          (&&) <$> preservesRepresentation argFrom argTo
+               <*> preservesRepresentation resFrom resTo
+        _ -> isRepresentationPreservingCast from to
+
+    -- Instantiating does not change whether a function is the identity
+    dropTypeBetas (TyApp f ty) = case dropTypeBetas f of
+      TyLam _ e -> e
+      f1 -> TyApp f1 ty
+    dropTypeBetas e = e
 
     -- Check whether we have a term of the form:
     --
@@ -579,6 +658,11 @@ collapseRHSNoopsWorker _ letrec letBind body = do
     --
     -- And that the variable 'x' is used by the last primitive in the chain.
     isNoopApp x (Var y,[]) = return (x == y)
+    -- A cast that preserves the representation is a no-op too, e.g. 'coerce'
+    isNoopApp x (Cast e from to,[]) = do
+      sameRepresentation <- lift (preservesRepresentation from to)
+      Monad.guard sameRepresentation
+      isNoopApp x (collectArgs e)
     isNoopApp x (Prim PrimInfo{primWorkInfo=WorkIdentity i []},args) = do
       arg <- getTermArg (lefts args) i
       isNoopApp x (collectArgs arg)
@@ -637,13 +721,11 @@ inlineNonRep ctx e =
 -- It sets the changed flag in the NormalizeSession if it successfully inlines
 -- a binder.
 inlineNonRepWorker :: HasCallStack => Term -> NormalizeSession Term
-inlineNonRepWorker e@(Case scrut altsTy alts)
-  | (Var f, args,ticks) <- collectArgsTicks scrut
+inlineNonRepWorker e@(Case scrut0 altsTy alts)
+  | (scrut, recast) <- peelCasts scrut0
+  , (Var f, args,ticks) <- collectArgsTicks scrut
   , isGlobalId f
   = do
-    (cf,_)    <- Lens.use curFun
-    isInlined <- zoomExtra (alreadyInlined f cf)
-    limit     <- Lens.view inlineLimit
     tcm       <- Lens.view tcCache
     let
       scrutTy = inferCoreTypeOf tcm scrut
@@ -651,38 +733,212 @@ inlineNonRepWorker e@(Case scrut altsTy alts)
       -- Constraint dictionary inlining always terminates, so we ignore the
       -- usual inline safeguards.
       notClassTy = not (isClassTy tcm scrutTy)
-      overLimit = notClassTy && (Maybe.fromMaybe 0 isInlined) > limit
-
 
     bodyMaybe   <- lookupVarEnv f <$> Lens.use bindings
     nonRepScrut <- isUntranslatableType False scrutTy
     case (nonRepScrut, bodyMaybe) of
-      (True, Just b) -> do
-        if overLimit then
-          trace ($(curLoc) ++ [I.i|
-            InlineNonRep: #{showPpr (varName f)} already inlined
-            #{limit} times in: #{showPpr (varName cf)}. The type of the subject
-            is:
-
-              #{showPpr' def{displayTypes=True\} scrutTy}
-
-            Function #{showPpr (varName cf)} will not reach a normal form and
-            compilation might fail.
-
-            Run with '-fclash-inline-limit=N' to increase the inline limit to N.
-          |]) (return e)
-        else do
-          Monad.when notClassTy (zoomExtra (addNewInline f cf))
-
-          let scrutBody0 = mkTicks (bindingTerm b) (mkInlineTick f : ticks)
-          let scrutBody1 = mkApps scrutBody0 args
-
-          changed $ Case scrutBody1 altsTy alts
+      (True, Just b) ->
+        inlineWithLimit "InlineNonRep" "subject" scrutTy notClassTy e f b args
+          ticks (\scrutBody -> Case (recast scrutBody) altsTy alts)
       _ ->
         return e
+ where
+  -- The subject can be cast, e.g. to unwrap a newtype
+  peelCasts = \case
+    Cast x from to -> let (x1, f) = peelCasts x in (x1, \y -> Cast (f y) from to)
+    x -> (x, id)
 
 inlineNonRepWorker e = pure e
 {-# SCC inlineNonRepWorker #-}
+
+-- | Inline the global binder in a cast from a non-representable type:
+--
+-- @
+--   (f xs) ▷ Signal dom (a -> b) ~ (a -> b)
+-- @
+--
+-- Such casts can only be eliminated against their inverse, which lives
+-- inside the body of @f@, so @f@ must be inlined. See
+-- Note [Casting signals] in "Clash.GHC.GHC2Core".
+inlineCastNonRep :: Transformation
+inlineCastNonRep =
+  toTransformation "inlineCastNonRep" (onCast 'inlineCastNonRepWorker)
+
+-- | The 'Cast' handler of 'inlineCastNonRep'.
+inlineCastNonRepWorker
+  :: HasCallStack
+  => TransformContext -> Term -> Term -> Type -> Type -> NormalizeSession Term
+inlineCastNonRepWorker (TransformContext is0 _) e (collectArgsTicks -> (Var f, args, ticks)) from to
+  | isGlobalId f
+  = do
+    tcm <- Lens.view tcCache
+    bodyMaybe   <- lookupVarEnv f <$> Lens.use bindings
+    nonRepFrom <- isUntranslatableType False from
+    let
+      -- A cast between two function types can be handled by the Push rule in
+      -- 'appProp' (and by 'mkFunInput' for arguments of higher-order
+      -- primitives); it does not require inlining. This keeps OPAQUE binders
+      -- with such casts intact.
+      pushable = Maybe.isJust (splitFunTy tcm from)
+              && Maybe.isJust (splitFunTy tcm to)
+      -- Signal casts are introduced in pairs (see Note [Casting signals] in
+      -- Clash.GHC.GHC2Core), so a cancelling partner always exists and we
+      -- can afford to respect OPAQUE. Other non-representable casts (e.g.
+      -- involving a newtype of a function type) must inline regardless.
+      signalCast = isSignalType tcm from || isSignalType tcm to
+      opaque = maybe False (isNoInline . bindingSpec) bodyMaybe
+      -- A cast that merely unwraps a newtype of a *function* type -- e.g.
+      -- between clash-protocols' @Circuit a b@ and its underlying function
+      -- type -- has no HDL significance: a cast in function position does
+      -- not affect the component instantiation, and netlist generation
+      -- looks through such casts. Respecting OPAQUE for such casts keeps
+      -- binders with a newtype-of-function result type, like Wishbone
+      -- circuits, as separate components.
+      --
+      -- Newtypes of *data* types (e.g. a newtype of a list) do not qualify:
+      -- when their representation is untranslatable the cast must still be
+      -- eliminated by inlining. Non-OPAQUE binders are still inlined
+      -- regardless: leaving their casts in place changes the normalization
+      -- dynamics and can prevent convergence (seen in bittide-hardware's
+      -- transceiver core).
+      newtypeRefl = isNewtypeHeaded tcm from
+                 && isPolyFunCoreTy tcm from
+                 && aeqType (normalizeType tcm from) (normalizeType tcm to)
+      -- An OPAQUE binder that returns a signal of functions can't be a
+      -- component by itself
+      funTarget = isPolyFunCoreTy tcm to
+    case (nonRepFrom && not pushable && not (opaque && ((signalCast && not funTarget) || newtypeRefl)), bodyMaybe) of
+      (True, Just b)
+        -- Worker/wrapper split: instead of inlining @f@'s body at every
+        -- call site (which duplicates the body once per site and trips the
+        -- inline limit on binders with many use sites), create a single
+        -- wrapper
+        --
+        -- > f_cast xs = (fBody @tys xs) |> from ~ to
+        --
+        -- per @(f, tys, from, to)@ and rewrite the call site to
+        -- @f_cast tmArgs@. The cast meets its inverse inside the wrapper
+        -- during the wrapper's own normalization, sharing is preserved,
+        -- and no cast remains at the call site. Wrappers are cached in the
+        -- specialization cache, with the type arguments and cast endpoints
+        -- encoded as a nested function type.
+        --
+        -- Restrictions (all fall back to plain inlining below):
+        --
+        -- * The type arguments must be closed.
+        --
+        -- * The cast target must be a non-dictionary function type: such
+        --   wrappers are left alone by the inlining transformations, while
+        --   e.g. a wrapper around a casted dictionary is itself work-free
+        --   and would be re-inlined by inlineWorkFree, ping-ponging with
+        --   this transformation.
+        --
+        -- * The wrapper must not close a cycle: when (the origin of) the
+        --   current function is reachable from @f@'s body, the wrapper
+        --   would create global *mutual* recursion -- e.g.
+        --   @fib -> fib_f_cast -> fib@ -- which violates Clash's invariant
+        --   that only direct self-recursion exists ('recToLetRec' and
+        --   flattening cannot handle it). Reachability is compared on
+        --   binder /origins/ ('originOf'): the back-reference may go
+        --   through a pre-specialization clone with a different unique.
+        | tyArgs <- [ty | Right ty <- args]
+        , all (null . Lens.toListOf typeFreeVars) tyArgs
+        , isPolyFunCoreTy tcm to
+        , not (isClassTy tcm to)
+        -> do
+          isRec <- isRecursiveBndr f
+          cyclic <- if isRec then pure True else do
+            (cf,_) <- Lens.use curFun
+            originReachableFrom f cf
+          if cyclic then inlineNonRecursive isRec b else do
+          let tmArgs = [Left tm | Left tm <- args]
+              key = (f, length args, Right (foldr mkFunTy (mkFunTy from to) tyArgs))
+          wrapM <- Map.lookup key <$> Lens.use (extra.specialisationCache)
+          case wrapM of
+            Just w ->
+              changed (mkApps (mkTicks (Var w) ticks) tmArgs)
+            Nothing -> do
+              -- Fresh binders for the term arguments, in original order.
+              let mkArgId (n :: Unique) tm =
+                    mkTmBinderFor is0 tcm (mkUnsafeInternalName ("cwArg" `Text.append` Text.pack (show n)) n) tm
+              argIds <- Monad.zipWithM mkArgId [0..] [tm | Left tm <- args]
+              let rebuild [] _ = []
+                  rebuild (Right ty:rest) is' = Right ty : rebuild rest is'
+                  rebuild (Left _:rest) (i:is') = Left (Var i) : rebuild rest is'
+                  rebuild (Left _:_) [] = error "inlineCastNonRep: argument mismatch"
+                  fBody = mkTicks (bindingTerm b) [mkInlineTick f]
+                  newBody =
+                    mkAbstraction
+                      (Cast (mkApps fBody (rebuild args argIds)) from to)
+                      (map Left argIds)
+              w <- mkFunction
+                     (appendToName (varName f) "_cast")
+                     (bindingLoc b)
+                     (if opaque then bindingSpec b else NoUserInlinePrag)
+                     newBody
+              recordBinderOrigin w f
+              (extra.specialisationCache) %= Map.insert key w
+              changed (mkApps (mkTicks (Var w) ticks) tmArgs)
+      (True, Just b) -> do
+        isRec <- isRecursiveBndr f
+        inlineNonRecursive isRec b
+      _ ->
+        return e
+  where
+    -- A recursive binder is only unrolled where its result is demanded, by
+    -- 'inlineNonRep'. Here the recursive call in the unrolled body would be
+    -- unrolled again on every pass.
+    inlineNonRecursive isRec b
+      | isRec = return e
+      | otherwise = inlinePath b
+
+    inlinePath b = do
+      tcm <- Lens.view tcCache
+      -- Constraint-dictionary inlining always terminates (dictionaries
+      -- resolve to constants), so it is exempt from the inline limit. The
+      -- class type can be on either side of the cast (e.g. evidence like
+      -- @unpackCString# .. |> List Char ~ KnownSymbol "System"@).
+      let notClassTy = not (isClassTy tcm from) && not (isClassTy tcm to)
+      inlineWithLimit "InlineCastNonRep" "cast expression" from notClassTy e f b
+        args ticks (\fBody -> Cast fBody from to)
+
+inlineCastNonRepWorker _ctx e _body _fromType _toType = return e
+{-# SCC inlineCastNonRepWorker #-}
+
+-- | Inline global binder @f@ (binding @b@), applied to @args@, and put it in
+-- its context with @inContext@. When @limited@ and @f@ was already inlined
+-- more often than the inline limit allows, warn and return @e@ instead.
+inlineWithLimit
+  :: Text.Text -> Text.Text -> Type -> Bool -> Term -> Id -> Binding Term
+  -> [Either Term Type] -> [TickInfo] -> (Term -> Term) -> NormalizeSession Term
+inlineWithLimit trans what ty limited e f b args ticks inContext = do
+  (cf,_)    <- Lens.use curFun
+  isInlined <- zoomExtra (alreadyInlined f cf)
+  limit     <- Lens.view inlineLimit
+  if limited && Maybe.fromMaybe 0 isInlined > limit then
+    trace ($(curLoc) ++ [I.i|
+      #{trans}: #{showPpr (varName f)} already inlined
+      #{limit} times in: #{showPpr (varName cf)}. The type of the #{what}
+      is:
+
+        #{showPpr' def{displayTypes=True\} ty}
+
+      Function #{showPpr (varName cf)} will not reach a normal form and
+      compilation might fail.
+
+      Run with '-fclash-inline-limit=N' to increase the inline limit to N.
+    |]) (return e)
+  else do
+    Monad.when limited (zoomExtra (addNewInline f cf))
+    changed (inContext (mkApps (mkTicks (bindingTerm b) (mkInlineTick f : ticks)) args))
+
+-- | Is the type headed by a (user) newtype constructor?
+isNewtypeHeaded :: TyConMap -> Type -> Bool
+isNewtypeHeaded tcm (tyView -> TyConApp tcNm _) =
+  case UniqMap.lookup tcNm tcm of
+    Just (AlgTyCon {algTcRhs = NewTyCon {}}) -> True
+    _ -> False
+isNewtypeHeaded _ _ = False
 
 inlineOrLiftNonRep :: Transformation
 inlineOrLiftNonRep =
@@ -879,8 +1135,9 @@ inlineWorkFreeWorker _ e@(collectArgsTicks -> (Var f,args@(_:_),ticks))
         then return True
         else do
           tcm <- Lens.view tcCache
-          let e'Ty = inferCoreTypeOf tcm e'
-          return (isSignalType tcm e'Ty)
+          -- A signal that is cast to the type of its elements is still a
+          -- signal.
+          return (isSignalType tcm (inferCoreTypeOf tcm (stripCastsAndTicks e')))
 
 inlineWorkFreeWorker _ e@(collectTicks -> (Var f, ticks))
   | isLocalId f = return e

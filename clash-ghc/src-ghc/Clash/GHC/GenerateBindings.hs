@@ -67,7 +67,7 @@ import           Clash.Core.Term         (Term (..), mkLams, mkTyLams)
 import           Clash.Core.Type         (Type (..), TypeView (..), mkFunTy, splitFunForallTy, tyView)
 import           Clash.Core.TyCon        (TyConMap, TyConName, isNewTypeTc)
 import           Clash.Core.TysPrim      (tysPrimMap)
-import           Clash.Core.Util         (mkInternalVar, mkSelectorCase)
+import           Clash.Core.Util         (dropReflCasts, mkInternalVar, mkSelectorCase)
 import           Clash.Core.Var          (Var (..), Id, IdScope (..), setIdScope)
 import           Clash.Core.VarEnv
   (InScopeSet, VarEnv, emptyInScopeSet, extendInScopeSet, mkInScopeSet
@@ -205,7 +205,12 @@ generateBindings opts startAction primDirs importDirs hdl modName dflagsM = do
   let prepStartDiff = reportTimeDiff prepTime startTime
   putStrLn $ "Clash: Parsing and compiling primitives took " ++ prepStartDiff
 
-  let allBindings' = setNoInlineTopEntities allBindings topEntities''
+  let allBindings' = dropCasts (setNoInlineTopEntities allBindings topEntities'')
+      dropCasts
+        | opt_keepCasts opts
+        = fmap (\b -> b {bindingTerm = dropReflCasts allTcCache (bindingTerm b)})
+        | otherwise
+        = id
 
   -- 'C2C' is pure, so the warnings it ran into were collected rather than
   -- printed. Report them now, in the order the binders were converted.

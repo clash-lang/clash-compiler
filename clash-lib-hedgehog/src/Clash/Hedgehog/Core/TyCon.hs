@@ -145,6 +145,7 @@ genAlgTyConFrom range tcm = do
         , tyConArity = arity
         , algTcRhs = rhs
         , isClassTc = False
+        , tyConTransparent = False
         , tyConFamilyInst = Nothing
         }
 
