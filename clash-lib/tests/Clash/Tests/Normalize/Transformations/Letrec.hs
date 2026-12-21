@@ -179,4 +179,15 @@ tests =
         |] actual
         assertNoShadowing actual
         assertBool "The free variable x_9 is captured" (x `notElem` letBinders actual)
+
+    -- The right-hand side of a non-recursive let-binding can refer to a
+    -- variable bound in the context that has the same name as the binder.
+    -- 'flattenLet' must deshadow such a let-expression as a non-recursive one:
+    -- deshadowing it as a recursive one captures that reference.
+    , testCase "flattenLet deshadows a nested non-recursive let" $ do
+        let x = intId User "x" 9
+            a = intId User "a" 1
+        actual <- runSingleTransformation def def (inScopeOf [x]) flattenLetR
+          (Let (NonRec a (Let (NonRec x (Var x)) (Var x))) (Var a))
+        assertAlphaEq (Var x) actual
     ]

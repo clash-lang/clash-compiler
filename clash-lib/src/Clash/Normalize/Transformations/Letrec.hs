@@ -276,8 +276,9 @@ flattenLetWorker (TransformContext is0 _) (Let (bindView -> (binds, mkBind)) bod
     _ -> return (Let (mkBind binds1) body)
   where
     go :: InScopeSet -> LetBinding -> NormalizeSession (InScopeSet,[LetBinding])
-    go isN (id1,collectTicks -> (Let (bindToList -> binds1) body1,ticks)) = do
-      let bs1 = map fst binds1
+    go isN (id1,collectTicks -> (Let bind1 body1,ticks)) = do
+      let binds1 = bindToList bind1
+          bs1 = map fst binds1
       let (binds2,body2,isN1) =
             -- We need to deshadow because we're merging nested let-expressions
             -- into a single let-expression: and within a let-expression, the
@@ -288,7 +289,7 @@ flattenLetWorker (TransformContext is0 _) (Let (bindView -> (binds, mkBind)) bod
             -- This is much better than blindly calling freshenTm, and saves
             -- almost 30% run-time of the normalization phase on some examples.
             if any (`elemInScopeSet` isN) bs1 then
-              case deShadowTerm isN (Let (Rec binds1) body1) of
+              case deShadowTerm isN (Let bind1 body1) of
                 Let (bindToList -> bindsN) bodyN ->
                   (bindsN,bodyN,extendInScopeSetList isN (map fst bindsN))
                 _ -> error "internal error"
