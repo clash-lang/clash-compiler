@@ -243,6 +243,14 @@ flattenLet = toTransformation "flattenLet" (onLetNode 'flattenLetWorker)
 -- | The 'Let' handler of 'flattenLet'; recurses on the rebuilt let-expression
 -- after merging nested bindings.
 flattenLetWorker :: HasCallStack => NormRewrite
+-- Flattening can merge a non-recursive let into a recursive one. If its binder
+-- shadows a variable, references to that variable in its right-hand side would
+-- be captured, so rename the binder first.
+flattenLetWorker ctx@(TransformContext is0 _) (Let bind@(NonRec i e) body)
+  | i `elemInScopeSet` is0
+  , isLet body || isLet (fst (collectTicks e))
+  = flattenLetWorker ctx (uncurry Let (deshadowLetExpr is0 bind body))
+
 flattenLetWorker ctx@(TransformContext is0 _) (Let (bindToList -> binds0) body0@Let{}) = do
   -- deshadow binds1, so binds0 and binds1 don't conflict when merged
   let is1 = extendInScopeSetList is0 (fmap fst binds0)

@@ -30,13 +30,19 @@ import Clash.Rewrite.Util (runRewrite)
 import Clash.Util.Supply (freshId, newSupply)
 
 import Test.Clash.Rewrite
-  ( assertAlphaEq, assertNoShadowing, assertWellScoped, inScopeOf, intId
-  , intLit, letBinders, parseToTermQQ, runRewriteTest, runSingleTransformation
-  , runSingleTransformationDef, showPprU )
+  ( assertAlphaEq, assertNoShadowing, assertWellScoped, globalId, inScopeOf
+  , intFunTy, intId, intLit, letBinders, parseToTermQQ, runRewriteTest
+  , runSingleTransformation, runSingleTransformationDef, showPprU )
 
 flattenLetR, topLetR :: NormRewrite
 flattenLetR = $(asRewriteQ flattenLet)
 topLetR = $(asRewriteQ topLet)
+
+-- | Applications of the global functions @f@, @g@ and @h@ of type @Int -> Int@
+appF, appG, appH :: Term -> Term
+appF = App (Var (globalId User "f" 100 (intFunTy 1)))
+appG = App (Var (globalId User "g" 101 (intFunTy 1)))
+appH = App (Var (globalId User "h" 102 (intFunTy 1)))
 
 -- * topLet (#490)
 
@@ -190,4 +196,34 @@ tests =
         actual <- runSingleTransformation def def (inScopeOf [x]) flattenLetR
           (Let (NonRec a (Let (NonRec x (Var x)) (Var x))) (Var a))
         assertAlphaEq (Var x) actual
+
+    -- 'flattenLet' merges a non-recursive let-binding with the let-expression
+    -- in its body, or with one in its right-hand side, into a recursive
+    -- let-expression. If the binder shadows a variable that its right-hand side
+    -- refers to, 'flattenLet' must rename the binder first.
+    , testCase "flattenLet renames a shadowing non-recursive binder (body)" $ do
+        let x = intId User "x" 9
+            x1 = intId User "x" 1
+            y = intId User "y" 2
+        actual <- runSingleTransformation def def (inScopeOf [x]) flattenLetR
+          (Let (NonRec x (appF (Var x)))
+            (Let (NonRec y (appG (Var x))) (appH (Var y))))
+        assertAlphaEq
+          (Let (Rec [(x1, appF (Var x)), (y, appG (Var x1))]) (appH (Var y)))
+          actual
+
+    , testCase "flattenLet renames a shadowing non-recursive binder (right-hand side)" $ do
+        let x = intId User "x" 9
+            x1 = intId User "x" 1
+            a = intId User "a" 2
+            b = intId User "b" 3
+        actual <- runSingleTransformation def def (inScopeOf [x]) flattenLetR
+          (Let
+            (NonRec x (Let (Rec [(a, appF (Var x)), (b, appG (Var a))]) (Var b)))
+            (appH (Var x)))
+        assertAlphaEq
+          (Let
+            (Rec [(a, appF (Var x)), (b, appG (Var a)), (x1, Var b)])
+            (appH (Var x1)))
+          actual
     ]
