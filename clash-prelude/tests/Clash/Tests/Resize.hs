@@ -9,12 +9,12 @@
 
 module Clash.Tests.Resize (tests, main) where
 
-import Clash.Prelude (Unsigned, Signed, BitVector, Index)
+import Clash.Prelude (Unsigned, Signed, BitVector, Index, pack, unpack)
 import Clash.Promoted.Nat (SNat(..))
-import Clash.XException (XException)
+import Clash.XException (XException, isX)
 import Control.DeepSeq (NFData)
 import Control.Exception (SomeException, try, evaluate)
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.Proxy (Proxy(Proxy))
 import GHC.TypeNats (KnownNat, SomeNat(..), type (<=), type (+), Nat, someNatVal)
 import Hedgehog ((===))
@@ -183,6 +183,48 @@ maybeTruncateBitVectorProp = H.property $ do
     withSomeSNat b $ \(SNat :: SNat b) -> do
       maybeTruncatePropT @BitVector @a @b Proxy Proxy
 
+-- | 'Resize.resize' and 'Resize.truncateB' on 'Index' drop the most
+-- significant bits, like going through 'BitVector'. Both are undefined when
+-- the remaining bits are out of bounds for the result type.
+indexViaBitsPropT ::
+  forall n m.
+  (KnownNat n, KnownNat m) =>
+  (Index n -> Index m) ->
+  H.PropertyT IO ()
+indexViaBitsPropT f = do
+  input <- H.forAll $ Gen.integral (Range.constant minBound (maxBound @(Index n)))
+  let
+    actual = isX (f input)
+    expected = isX (unpack @(Index m) (Resize.resize (pack input)))
+  H.cover 5 "in bounds" (isRight expected)
+  H.cover 5 "out of bounds" (isLeft expected)
+  either (const Nothing) Just actual === either (const Nothing) Just expected
+
+genIndexSizes :: H.Gen (Natural, Natural)
+genIndexSizes = do
+  n <- genIndexSize 1
+  m <- Gen.choice [genIndexSize 0, Gen.integral (Range.linear 0 (2 * n))]
+  pure (n, m)
+ where
+  -- Up to 130 bits, so values span multiple machine words
+  genIndexSize lo = do
+    width <- Gen.integral (Range.linear 0 (130 :: Natural))
+    Gen.integral (Range.linear lo (max lo (2 ^ width)))
+
+resizeIndexViaBitsProp :: H.Property
+resizeIndexViaBitsProp = H.property $ do
+  (n, m) <- H.forAll genIndexSizes
+  withSomeSNat n $ \(SNat :: SNat n) -> do
+    withSomeSNat m $ \(SNat :: SNat m) -> do
+      indexViaBitsPropT @n @m Resize.resize
+
+truncateIndexViaBitsProp :: H.Property
+truncateIndexViaBitsProp = H.property $ do
+  (n, m) <- H.forAll genIndexSizes
+  withSomeSNat (min n m) $ \(SNat :: SNat a) -> do
+    withSomeSNat (max n m - min n m) $ \(SNat :: SNat b) -> do
+      indexViaBitsPropT @(a + b) @a (Resize.truncateB @Index @a @b)
+
 -- | Succeed if evaluating leads to a non-XException Exception
 expectExceptionNoX :: (Show a, NFData a) => a -> Q.Property
 expectExceptionNoX a0 = ioProperty $ do
@@ -206,6 +248,10 @@ tests = testGroup "Resize"
     , testPropertyNamed "maybeTruncateSignedProp" "maybeTruncateSignedProp" maybeTruncateSignedProp
     , testPropertyNamed "maybeTruncateIndexProp" "maybeTruncateIndexProp" maybeTruncateIndexProp
     , testPropertyNamed "maybeTruncateBitVectorProp" "maybeTruncateBitVectorProp" maybeTruncateBitVectorProp
+    ]
+  , testGroup "Index"
+    [ testPropertyNamed "resizeIndexViaBitsProp" "resizeIndexViaBitsProp" resizeIndexViaBitsProp
+    , testPropertyNamed "truncateIndexViaBitsProp" "truncateIndexViaBitsProp" truncateIndexViaBitsProp
     ]
   ]
 

@@ -46,8 +46,8 @@ Use 'Clash.Class.Resize.resize', 'Clash.Class.Resize.zeroExtend',
 'Clash.Class.Resize.Resize' class. Making a number narrower with
 'Clash.Class.Resize.truncateB' drops its most significant bits.
 'Clash.Class.Resize.resize' does the same, except for signed numbers: it keeps
-the sign bit and drops the bits next to it. 'Clash.Sized.Index.Index' is an
-exception: a value that does not fit results in an
+the sign bit and drops the bits next to it. For 'Clash.Sized.Index.Index', the
+bits that remain can be out of bounds for the result type. The result is then an
 'Clash.XException.XException'.
 
 >>> resize (-3 :: Signed 4) :: Signed 8

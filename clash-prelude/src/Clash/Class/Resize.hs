@@ -1,7 +1,7 @@
 {-|
 Copyright  :  (C) 2013-2016, University of Twente
                   2020,      Myrtle Software Ltd
-                  2024,      QBayLogic B.V.
+                  2024-2026, QBayLogic B.V.
 License    :  BSD2 (see the file LICENSE)
 Maintainer :  QBayLogic B.V. <devops@qbaylogic.com>
 -}
@@ -36,6 +36,10 @@ import Clash.Sized.Internal (formatRange)
 import GHC.TypeLits (OrderingI(EQI, GTI), cmpNat)
 
 -- | Coerce a value to be represented by a different number of bits
+--
+-- __NB__: For 'Clash.Sized.Index.Index', the bits that remain can be out of
+-- bounds for the result type. The result is then an
+-- 'Clash.XException.XException'.
 --
 -- To convert to a different type, see "Clash.Class.NumConvert".
 class Resize (f :: Nat -> Type) where
