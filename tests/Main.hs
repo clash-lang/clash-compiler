@@ -306,6 +306,11 @@ runClashTest t3105Env = defaultMain
             hdlTargets=[VHDL]
           , expectClashFail=Just (def, "NOT:Tried to load it")
           }
+        , -- Plugins enabled in an OPTIONS_GHC pragma must run
+          runTest "T3603" def{
+            hdlTargets=[VHDL]
+          , expectClashFail=Just (def, "Literal 3 is (potentially) out of bounds")
+          }
         ]
       , clashTestGroup "BlackBox"
         [ runTest "WrongReference" def{
