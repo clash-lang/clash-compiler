@@ -34,7 +34,7 @@ import Test.QuickCheck (Arbitrary)
 import Clash.Class.BitPack (BitPack)
 import Clash.Class.Num (SaturationMode(SatBound), SaturatingNum(..))
 import Clash.Class.Parity (Parity)
-import Clash.Class.Resize (Resize(..))
+import Clash.Class.Resize (Resize(..), SignedResize(..))
 import Clash.XException (NFDataX, ShowX)
 
 -- | A saturating number type is one where all operations saturate at the
@@ -106,6 +106,15 @@ instance (Resize f) => Resize (Compose Saturating f) where
     => Compose Saturating f (a + b)
     -> Compose Saturating f a
   truncateB = coerce (truncateB @f @a @b)
+
+instance (SignedResize f) => SignedResize (Compose Saturating f) where
+  {-# INLINE signExtend #-}
+  signExtend
+    :: forall a b
+     . (KnownNat a, KnownNat b)
+    => Compose Saturating f a
+    -> Compose Saturating f (b + a)
+  signExtend = coerce (signExtend @f @a @b)
 
 instance (Ord a, SaturatingNum a) => Num (Saturating a) where
   {-# INLINE (+) #-}

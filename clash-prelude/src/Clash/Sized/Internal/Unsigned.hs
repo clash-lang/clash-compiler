@@ -106,7 +106,8 @@ import GHC.Num.Natural
 import GHC.Natural                    (naturalToInteger)
 import GHC.TypeError
   ( Assert
-  , ErrorMessage (ShowType)
+  , ErrorMessage (ShowType, Text, (:$$:))
+  , TypeError
   )
 import GHC.TypeLits
   ( KnownNat
@@ -133,7 +134,7 @@ import Clash.Class.BitPack            (BitPack (..), packXWith, bitCoerce)
 import Clash.Class.Num                (ExtendingNum (..), SaturatingNum (..),
                                        SaturationMode (..))
 import Clash.Class.Parity             (Parity (..))
-import Clash.Class.Resize             (Resize (..))
+import Clash.Class.Resize             (Resize (..), SignedResize (..))
 import Clash.Class.BitPack.BitIndex   ((!), msb, replaceBit, split)
 import Clash.Class.BitPack.BitReduction (reduceOr)
 import Clash.Promoted.Nat             (natToNum, natToNatural)
@@ -595,6 +596,14 @@ instance Resize Unsigned where
   resize     = resize#
   zeroExtend = extend
   truncateB  = resize#
+
+instance
+  TypeError
+    ( 'Text "'signExtend' is not defined for unsigned type 'Unsigned', as it has no sign bit."
+        ':$$: 'Text "Possible fix: use 'zeroExtend' or 'extend' to add zeros in front of the MSB."
+    ) =>
+  SignedResize Unsigned where
+  signExtend = error "Unsigned.signExtend: unreachable"
 
 {-# OPAQUE resize# #-}
 {-# ANN resize# hasBlackBox #-}

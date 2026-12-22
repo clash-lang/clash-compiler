@@ -130,7 +130,7 @@ import Clash.Class.BitPack            (BitPack (..), packXWith)
 import Clash.Class.Num                (ExtendingNum (..), SaturatingNum (..),
                                        SaturationMode (..))
 import Clash.Class.Parity             (Parity (..))
-import Clash.Class.Resize             (Resize (..))
+import Clash.Class.Resize             (Resize (..), SignedResize (..))
 import Clash.Class.BitPack.BitIndex   ((!), msb, replaceBit, split)
 import Clash.Class.BitPack.BitReduction (reduceAnd, reduceOr)
 import Clash.Promoted.Nat             (natToNatural)
@@ -705,6 +705,9 @@ instance Resize Signed where
   resize       = resize#
   zeroExtend s = unpack# (0 ++# pack s)
   truncateB    = truncateB#
+
+instance SignedResize Signed where
+  signExtend = resize#
 
 {-# OPAQUE resize# #-}
 {-# ANN resize# hasBlackBox #-}

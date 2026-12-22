@@ -33,7 +33,7 @@ import Test.QuickCheck (Arbitrary)
 import Clash.Class.BitPack (BitPack)
 import Clash.Class.Num (SaturationMode(SatWrap), SaturatingNum(..))
 import Clash.Class.Parity (Parity)
-import Clash.Class.Resize (Resize(..))
+import Clash.Class.Resize (Resize(..), SignedResize(..))
 import Clash.XException (NFDataX, ShowX)
 
 -- | A wrapping number type is one where all operations wrap between minBound
@@ -105,6 +105,15 @@ instance (Resize f) => Resize (Compose Wrapping f) where
     => Compose Wrapping f (a + b)
     -> Compose Wrapping f a
   truncateB = coerce (truncateB @f @a @b)
+
+instance (SignedResize f) => SignedResize (Compose Wrapping f) where
+  {-# INLINE signExtend #-}
+  signExtend
+    :: forall a b
+     . (KnownNat a, KnownNat b)
+    => Compose Wrapping f a
+    -> Compose Wrapping f (b + a)
+  signExtend = coerce (signExtend @f @a @b)
 
 instance (SaturatingNum a) => Num (Wrapping a) where
   {-# INLINE (+) #-}

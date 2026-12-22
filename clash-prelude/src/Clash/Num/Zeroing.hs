@@ -34,7 +34,7 @@ import Test.QuickCheck (Arbitrary)
 import Clash.Class.BitPack (BitPack)
 import Clash.Class.Num (SaturationMode(SatZero), SaturatingNum(..))
 import Clash.Class.Parity (Parity)
-import Clash.Class.Resize (Resize(..))
+import Clash.Class.Resize (Resize(..), SignedResize(..))
 import Clash.XException (NFDataX, ShowX)
 
 -- | A zeroing number type is one where all operations return zero if they go
@@ -105,6 +105,15 @@ instance (Resize f) => Resize (Compose Zeroing f) where
     => Compose Zeroing f (a + b)
     -> Compose Zeroing f a
   truncateB = coerce (truncateB @f @a @b)
+
+instance (SignedResize f) => SignedResize (Compose Zeroing f) where
+  {-# INLINE signExtend #-}
+  signExtend
+    :: forall a b
+     . (KnownNat a, KnownNat b)
+    => Compose Zeroing f a
+    -> Compose Zeroing f (b + a)
+  signExtend = coerce (signExtend @f @a @b)
 
 instance (Bounded a, Ord a, SaturatingNum a) => Num (Zeroing a) where
   {-# INLINE (+) #-}

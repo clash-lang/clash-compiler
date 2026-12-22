@@ -34,7 +34,7 @@ import Test.QuickCheck (Arbitrary)
 import Clash.Class.BitPack (BitPack)
 import Clash.Class.Num (SaturationMode(SatError), SaturatingNum(..))
 import Clash.Class.Parity (Parity)
-import Clash.Class.Resize (Resize(..))
+import Clash.Class.Resize (Resize(..), SignedResize(..))
 import Clash.XException (NFDataX, ShowX, errorX)
 
 -- | An erroring number type is one where all operations return a
@@ -106,6 +106,15 @@ instance (Resize f) => Resize (Compose Erroring f) where
     => Compose Erroring f (a + b)
     -> Compose Erroring f a
   truncateB = coerce (truncateB @f @a @b)
+
+instance (SignedResize f) => SignedResize (Compose Erroring f) where
+  {-# INLINE signExtend #-}
+  signExtend
+    :: forall a b
+     . (KnownNat a, KnownNat b)
+    => Compose Erroring f a
+    -> Compose Erroring f (b + a)
+  signExtend = coerce (signExtend @f @a @b)
 
 instance (Bounded a, Ord a, SaturatingNum a) => Num (Erroring a) where
   {-# INLINE (+) #-}

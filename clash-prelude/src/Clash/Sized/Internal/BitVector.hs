@@ -165,7 +165,8 @@ import GHC.Natural                (naturalToInteger)
 import GHC.Stack                  (withFrozenCallStack)
 import GHC.TypeError
   ( Assert
-  , ErrorMessage (ShowType)
+  , ErrorMessage (ShowType, Text, (:$$:))
+  , TypeError
   )
 import GHC.TypeLits
   ( KnownNat
@@ -192,7 +193,7 @@ import Test.QuickCheck.Arbitrary  (Arbitrary (..), CoArbitrary (..),
 import Clash.Annotations.Primitive (hasBlackBox)
 import Clash.Class.Num            (ExtendingNum (..), SaturatingNum (..),
                                    SaturationMode (..))
-import Clash.Class.Resize         (Resize (..))
+import Clash.Class.Resize         (Resize (..), SignedResize (..))
 import Clash.Promoted.Nat
   (SNat (..), SNatLE (..), compareSNat, snatToInteger, snatToNum, natToNum)
 import Clash.Sized.Internal (formatRange)
@@ -1214,8 +1215,16 @@ popCountBV bv =
 instance Resize BitVector where
   resize     = resizeBV
   zeroExtend = (0 ++#)
-  signExtend = \bv -> (if msb# bv == low then id else complement) 0 ++# bv
   truncateB  = truncateB#
+
+instance
+  TypeError
+    ( 'Text "'signExtend' is not defined for unsigned type 'BitVector', as it has no sign bit."
+        ':$$: 'Text "Possible fix: use 'zeroExtend' or 'extend' to add zeros in front of the MSB."
+        ':$$: 'Text "Possible fix: to repeat the MSB, convert to 'Signed' first: pack (signExtend (unpack x :: Signed n))"
+    ) =>
+  SignedResize BitVector where
+  signExtend = error "BitVector.signExtend: unreachable"
 
 resizeBV :: forall n m . (KnownNat n, KnownNat m) => BitVector n -> BitVector m
 resizeBV = case compareSNat @n @m (SNat @n) (SNat @m) of
