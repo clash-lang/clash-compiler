@@ -420,8 +420,10 @@ loadLocalModule hdl target = do
 
   tidiedMods <- forM modGraph2 $ \m -> do
     oldDFlags <- GHC.getSessionDynFlags
+    _ <- GHC.setSessionDynFlags (GHC.ms_hspp_opts m)
+    -- Load the plugins this module enables with OPTIONS_GHC pragmas
+    GHC.setSession =<< liftIO . DynamicLoading.initializePlugins =<< GHC.getSession
     pMod  <- parseModule m
-    _ <- GHC.setSessionDynFlags (GHC.ms_hspp_opts (GHC.pm_mod_summary pMod))
     tcMod <- GHC.typecheckModule (removeStrictnessAnnotations pMod)
 
     -- The purpose of the home package table (HPT) is to track
