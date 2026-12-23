@@ -90,6 +90,7 @@ import {-# SOURCE #-} Clash.Netlist
    mkProjection, mkSelection, mkFunApp, mkDeclarations')
 import qualified Clash.Backend                 as Backend
 import qualified Clash.Data.UniqMap as UniqMap
+import qualified Clash.Explicit.SimIO           as SimIO
 import           Clash.Debug                   (debugIsOn)
 import           Clash.Driver.Warning          (warnAboutM)
 import           Clash.Netlist.BlackBox.Types  as B
@@ -583,7 +584,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                   return (Noop, dstDecl ++ mealyDecls)
                 Nothing -> return (Noop,[])
 
-          | pNm == "Clash.Explicit.SimIO.bindSimIO#" -> do
+          | pNm == showt 'SimIO.bindSimIO# -> do
               (expr,decls) <- collectBindIO dst (lefts args)
               resM <- resBndr True dst
               case resM of
@@ -1009,7 +1010,7 @@ collectBindIO dst (m:Lam x q@e:_) = do
     _ -> case substTm "collectBindIO2" subst e of
       Letrec {} -> error "internal error"
       (collectArgs -> (Prim p,args))
-        | primName p == "Clash.Explicit.SimIO.bindSimIO#" -> do
+        | primName p == showt 'SimIO.bindSimIO# -> do
             (expr,ds1) <- collectBindIO dst (lefts args)
             return (expr, ds0 ++ ds1)
       eS -> do

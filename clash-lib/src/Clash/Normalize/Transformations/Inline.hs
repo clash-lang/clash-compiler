@@ -45,6 +45,8 @@ import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad ((>=>))
 import Control.Monad.Extra (anyM)
+import Control.Monad.State.Strict (State)
+import qualified Control.Monad.State.Strict as State
 import Control.Monad.Trans.Maybe (MaybeT(..))
 import Control.Monad.Writer (lift,listen)
 import Data.Default (Default(..))
@@ -82,9 +84,10 @@ import Clash.Core.Util (isSignalType, primUCo, renameIds)
 import Clash.Core.Var (Id, Var(..), isGlobalId, isLocalId)
 import Clash.Core.VarEnv
   ( InScopeSet, VarEnv, VarSet, elemUniqInScopeSet, elemVarEnv, elemVarSet
-  , eltsVarEnv, emptyVarEnv, extendInScopeSetList, extendVarEnv
-  , foldlWithUniqueVarEnv', lookupVarEnv, lookupVarEnvDirectly, mkVarEnv, mkVarSet
-  , notElemVarSet, nullVarEnv, unionVarEnv, unionVarEnvWith, unitVarSet)
+  , eltsVarEnv, emptyVarEnv, emptyVarSet, extendInScopeSetList, extendVarEnv
+  , extendVarSet, foldlWithUniqueVarEnv', lookupVarEnv, lookupVarEnvDirectly
+  , mkVarEnv, mkVarSet, notElemVarSet, nullVarEnv, unionVarEnv, unitVarSet)
+import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Debug (trace)
 import Clash.Driver.Types (Binding(..))
 import Clash.Primitives.Types
@@ -96,11 +99,11 @@ import Clash.Rewrite.StrategyDSL
 import Clash.Rewrite.Types
   ( TransformContext(..), bindings, curFun, tcCache, topEntities
   , inlineConstantLimit, inlineFunctionLimit, inlineLimit
-  , inlineWFCacheLimit, primitives)
+  , inlineWFCacheLimit, primitives, workFreeBinders)
 import Clash.Rewrite.Util
   ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
   , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
-import Clash.Rewrite.WorkFree (isWorkFreeIsh)
+import Clash.Rewrite.WorkFree (isWorkFree, isWorkFreeIsh)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Normalize.Util
   ( addNewInline, alreadyInlined, isRecursiveBndr, mkInlineTick
@@ -384,15 +387,33 @@ inlineCastWorker = inlineBinders test
     test _ _ = return False
 {-# SCC inlineCastWorker #-}
 
+-- | How 'inlineCleanup' treats a let-binding
+data CleanupInline
+  = NeverInline
+  -- ^ Keep the let-binding. For example @y = f x@, where @f@ becomes a
+  -- component instance, or a let-binding the user named, such as @s = x * y@.
+  | InlineWithoutCopying
+  -- ^ Inline only if this does not copy the right-hand side, because it might
+  -- do work. For example @p = x * y@ with a generated name: inlined at its
+  -- only use, but kept if it is used twice, as two copies would give two
+  -- multipliers. The same goes for @j = Just (x * y)@, a constructor
+  -- application that holds work.
+  | AlwaysInline
+  -- ^ Inline at every use, because copies cost no hardware. For example
+  -- @j = Just a@, or @h = case t of (a, _) -> a@, which selects part of @t@.
+
 -- | Given a function in the desired normal form, inline all the following
 -- let-bindings:
 --
--- Let-bindings with an internal name that is only used once, where it binds:
+-- Let-bindings with an internal name, where it binds:
 --   * a primitive that will be translated to an HDL expression (as opposed to
 --     a HDL declaration)
 --   * a projection case-expression (1 alternative)
 --   * a data constructor
 --   * I/O actions
+--
+-- A let-binding that might do work is only inlined if that leaves one copy of
+-- it, see 'countCopies'.
 inlineCleanup :: Transformation
 inlineCleanup = toTransformation "inlineCleanup" (onLet 'inlineCleanupWorker)
 
@@ -402,104 +423,156 @@ inlineCleanupWorker
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
 inlineCleanupWorker (TransformContext is0 _) _node (bindToList -> binds) body = do
   prims <- Lens.view primitives
-  -- For all let-bindings, count the number of times they are referenced.
-  -- We only inline let-bindings which are referenced only once, otherwise
-  -- we would lose sharing.
+  let bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
+  bndrs <- Lens.use bindings
+  -- A constructor application can hold work, which is copied along with it
+  let classify (v,e) = case cleanupInline prims bodyFVs v e of
+        AlwaysInline | (Data _,_) <- collectArgs e -> do
+          workFree <- isWorkFree workFreeBinders bndrs e
+          pure (v,if workFree then AlwaysInline else InlineWithoutCopying)
+        inline -> pure (v,inline)
+  classes <- mkVarEnv <$> mapM classify binds
+  -- For all let-bindings, count the copies that exist after inlining. A
+  -- let-binding that might do work is only inlined if there is one copy,
+  -- otherwise we would lose sharing.
   let is1       = extendInScopeSetList is0 (map fst binds)
       bindsFvs  = map (\(v,e) -> (v,((v,e),countFreeOccurances e))) binds
-      allOccs   = List.foldl' (unionVarEnvWith (+)) emptyVarEnv
-                $ map (snd.snd) bindsFvs
-      bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
-      (il,keep) = List.partition (isInteresting allOccs prims bodyFVs)
-                                 bindsFvs
+      copies    = countCopies classes (map (\(v,(_,fvs)) -> (v,fvs)) bindsFvs)
+      isInlined (v,_) = case lookupVarEnv v classes of
+        Just AlwaysInline -> True
+        Just InlineWithoutCopying -> maybe False (< 2) (lookupVarEnv v copies)
+        _ -> False
+      (il,keep) = List.partition isInlined bindsFvs
       keep'     = inlineBndrsCleanup is1 (mkVarEnv il) emptyVarEnv
                 $ map snd keep
 
   if | null il -> return  (Letrec binds body)
      | null keep' -> changed body
      | otherwise -> changed (Letrec keep' body)
-  where
-    -- Determine whether a let-binding is interesting to inline
-    isInteresting
-      :: VarEnv Int
-      -> CompiledPrimMap
-      -> VarSet
-      -> (Id,((Id, Term), VarEnv Int))
-      -> Bool
-    isInteresting allOccs prims bodyFVs (id_,((_,(fst.collectArgs) -> tm),_))
-      -- Try to keep user defined names, but inline names generated by GHC or
-      -- Clash. For example, if a user were to write:
-      --
-      --    x = 2 * y
-      --
-      -- Even if 'x' is only used once, we'd like to keep it around to produce
-      -- more readable HDL. In contrast, if a user were to write:
-      --
-      --    let x = f (2 * y)
-      --
-      -- ANF would transform that to:
-      --
-      --    let x = f f_arg; f_arg = 2 * y
-      --
-      -- In that case, there's no harm in inlining f_arg.
-      | nameSort (varName id_) /= User
-      , id_ `notElemVarSet` bodyFVs
-      = case tm of
-          Prim pInfo
-            | let nm = primName pInfo
-            , Just (extractPrim -> Just p@(BlackBox {})) <- HashMap.lookup nm prims
-            , TExpr <- kind p
-            , Just occ <- lookupVarEnv id_ allOccs
-            , occ < 2
-            -> True
-            | otherwise
-            -> primName pInfo `elem` ["Clash.Explicit.SimIO.bindSimIO#"]
-          -- Projections out of a variable are work-free, so duplicating them
-          -- is fine. Other subjects might do work, e.g. instantiate a
-          -- component, so only inline those if they are used once.
-          Case (stripTicks -> Var _) _ [_] -> True
-          Case _ _ [_]
-            | Just occ <- lookupVarEnv id_ allOccs
-            , occ < 2
-            -> True
-          Data _ -> True
-          Case _ aTy (_:_:_)
-            | TyConApp nm _ <- tyView aTy
-            , nameOcc nm == Text.showt ''SimIO.SimIO
-            -> True
-          _ -> False
-      | id_ `notElemVarSet` bodyFVs
-      = case tm of
-          Prim pInfo
-            | primName pInfo `elem`
-                        [ Text.showt 'SimIO.openFile
-                        , Text.showt 'SimIO.getChar
-                        , Text.showt 'SimIO.isEOF
-                        ]
-            , Just occ <- lookupVarEnv id_ allOccs
-            , occ < 2
-            -> True
-            | otherwise
-            -> primName pInfo `elem` ["Clash.Explicit.SimIO.bindSimIO#"]
-          Case _ _ [(DataPat dcE _ _,_)]
-            -> let nm = (nameOcc (dcName dcE))
-               in -- Inlines WW projection that exposes internals of the BitVector types
-                  nm == Text.showt 'BV.BV  ||
-                  nm == Text.showt 'BV.Bit ||
-                  -- Inlines projections out of constraint-tuples (e.g. HiddenClockReset).
-                  -- The 'GHC.Classes' module hosts these on GHC <= 9.12; on
-                  -- GHC >= 9.14 'base'\''s GHC.Classes re-exports them from
-                  -- 'ghc-internal:GHC.Internal.Classes'.
-                  "GHC.Classes" `Text.isPrefixOf` nm ||
-                  "GHC.Internal.Classes" `Text.isPrefixOf` nm
-          Case _ aTy (_:_:_)
-            | TyConApp nm _ <- tyView aTy
-            , nameOcc nm == Text.showt ''SimIO.SimIO
-            -> True
-          _ -> False
-
-    isInteresting _ _ _ _ = False
 {-# SCC inlineCleanupWorker #-}
+
+-- | Determine whether, and on which condition, 'inlineCleanup' inlines a
+-- let-binding
+cleanupInline
+  :: CompiledPrimMap
+  -> VarSet
+  -> Id
+  -> Term
+  -> CleanupInline
+cleanupInline prims bodyFVs id_ ((fst.collectArgs) -> tm)
+  -- Try to keep user defined names, but inline names generated by GHC or
+  -- Clash. For example, if a user were to write:
+  --
+  --    x = 2 * y
+  --
+  -- Even if 'x' is only used once, we'd like to keep it around to produce
+  -- more readable HDL. In contrast, if a user were to write:
+  --
+  --    let x = f (2 * y)
+  --
+  -- ANF would transform that to:
+  --
+  --    let x = f f_arg; f_arg = 2 * y
+  --
+  -- In that case, there's no harm in inlining f_arg.
+  | nameSort (varName id_) /= User
+  , id_ `notElemVarSet` bodyFVs
+  = case tm of
+      Prim pInfo
+        | primName pInfo == Text.showt 'SimIO.bindSimIO#
+        -> AlwaysInline
+        | let nm = primName pInfo
+        , Just (extractPrim -> Just p@(BlackBox {})) <- HashMap.lookup nm prims
+        , TExpr <- kind p
+        -> InlineWithoutCopying
+      -- Projections out of a variable are work-free, so duplicating them
+      -- is fine. Other subjects might do work, e.g. instantiate a
+      -- component, so only inline those if that does not copy them.
+      Case (stripTicks -> Var _) _ [_] -> AlwaysInline
+      Case _ _ [_] -> InlineWithoutCopying
+      Data _ -> AlwaysInline
+      Case _ aTy (_:_:_)
+        | TyConApp nm _ <- tyView aTy
+        , nameOcc nm == Text.showt ''SimIO.SimIO
+        -> AlwaysInline
+      _ -> NeverInline
+  | id_ `notElemVarSet` bodyFVs
+  = case tm of
+      Prim pInfo
+        | primName pInfo == Text.showt 'SimIO.bindSimIO#
+        -> AlwaysInline
+        | primName pInfo `elem`
+                    [ Text.showt 'SimIO.openFile
+                    , Text.showt 'SimIO.getChar
+                    , Text.showt 'SimIO.isEOF
+                    ]
+        -> InlineWithoutCopying
+      Case _ _ [(DataPat dcE _ _,_)]
+        | let nm = (nameOcc (dcName dcE))
+        , -- Inlines WW projection that exposes internals of the BitVector types
+          nm == Text.showt 'BV.BV  ||
+          nm == Text.showt 'BV.Bit ||
+          -- Inlines projections out of constraint-tuples (e.g. HiddenClockReset).
+          -- The 'GHC.Classes' module hosts these on GHC <= 9.12; on
+          -- GHC >= 9.14 'base'\''s GHC.Classes re-exports them from
+          -- 'ghc-internal:GHC.Internal.Classes'.
+          "GHC.Classes" `Text.isPrefixOf` nm ||
+          "GHC.Internal.Classes" `Text.isPrefixOf` nm
+        -> AlwaysInline
+      Case _ aTy (_:_:_)
+        | TyConApp nm _ <- tyView aTy
+        , nameOcc nm == Text.showt ''SimIO.SimIO
+        -> AlwaysInline
+      _ -> NeverInline
+
+cleanupInline _ _ _ _ = NeverInline
+
+-- | For every let-binder that is used, the number of copies of its right-hand
+-- side that exist after 'inlineCleanup', capped at 2. A let-binder that is
+-- used once, by a let-binder that is inlined at two uses, has two copies.
+countCopies
+  :: VarEnv CleanupInline
+  -- ^ How every let-binder is treated
+  -> [(Id, VarEnv Int)]
+  -- ^ Every let-binder with the free variables of its right-hand side, and
+  -- how often each of them occurs in it
+  -> VarEnv Int
+countCopies classes binds =
+  State.execState (mapM_ (go emptyVarSet . fst) binds) emptyVarEnv
+ where
+  -- The let-binders that use a variable, and how often they do
+  users :: VarEnv [(Id, Int)]
+  users = List.foldl'
+    (\acc (user, fvs) ->
+        foldlWithUniqueVarEnv'
+          (\acc1 v n -> UniqMap.insertWith (<>) v [(user, n)] acc1) acc fvs)
+    emptyVarEnv binds
+
+  go :: VarSet -> Id -> State (VarEnv Int) (Maybe Int)
+  go visiting v
+    -- A cycle of let-binders that are inlined into each other. Count it as
+    -- copied, so that nothing is inlined on its account.
+    | v `elemVarSet` visiting = pure (Just 2)
+    | Just usedBy <- lookupVarEnv v users = do
+        done <- State.gets (lookupVarEnv v)
+        case done of
+          Just n -> pure (Just n)
+          Nothing -> do
+            ns <- mapM (copiesIn (extendVarSet visiting v)) usedBy
+            let n = min 2 (sum ns)
+            State.modify (extendVarEnv v n)
+            pure (Just n)
+    | otherwise = pure Nothing
+
+  -- The copies of a variable that one of its users accounts for
+  copiesIn visiting (user, occurrences) =
+    (occurrences *) <$> case lookupVarEnv user classes of
+      -- Inlined, or dropped if nothing uses it
+      Just AlwaysInline -> Maybe.fromMaybe 0 <$> go visiting user
+      Just InlineWithoutCopying -> go visiting user >>= \case
+        Just n | n < 2 -> pure n
+        _ -> pure 1
+      _ -> pure 1
 
 {- [Note] relation `collapseRHSNoops` and `inlineCleanup`
 The `collapseRHSNoops` transformation replaces functions/primitives that are the identity
