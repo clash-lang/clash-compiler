@@ -732,9 +732,13 @@ normalizeType tcMap = go
                Just ty'' -> go ty''
                Nothing  -> ty'
     FunTy ty1 ty2 -> mkFunTy (go ty1) (go ty2)
-    OtherType (ForAllTy tyvar ty')
-      -> ForAllTy tyvar (go ty')
-    _ -> ty
+    OtherType other -> case other of
+      ForAllTy tyvar ty' -> ForAllTy tyvar (go ty')
+      AnnType attrs ty' -> AnnType attrs (go ty')
+      AppTy ty1 ty2 -> AppTy (go ty1) (go ty2)
+      VarTy {} -> ty
+      ConstTy {} -> ty
+      LitTy {} -> ty
 
 isClassTy
   :: TyConMap
