@@ -216,14 +216,16 @@ let
 
             mkdir -p "$wrapperDir"
 
-            cat > "$wrapperDir/clash" <<EOF
+            for exe in clash clashi; do
+              cat > "$wrapperDir/$exe" <<EOF
             #!${prev.runtimeShell}
-            exec ${hfinal.clash-ghc}/bin/clash \
+            exec ${hfinal.clash-ghc}/bin/$exe \
               -package-db "$globalPackageDb" \
               -package-db "$testsuitePackageDb" \
               "\$@"
             EOF
-            chmod +x "$wrapperDir/clash"
+              chmod +x "$wrapperDir/$exe"
+            done
 
             "$ghcBinDir/ghc-pkg" recache --package-db="$testsuitePackageDb"
 
@@ -287,14 +289,16 @@ let
 
             mkdir -p "$wrapperDir"
 
-            cat > "$wrapperDir/clash" <<EOF
+            for exe in clash clashi; do
+              cat > "$wrapperDir/$exe" <<EOF
             #!${prev.runtimeShell}
-            exec ${hfinal.clash-ghc-debug}/bin/clash \
+            exec ${hfinal.clash-ghc-debug}/bin/$exe \
               -package-db "$globalPackageDb" \
               -package-db "$testsuitePackageDb" \
               "\$@"
             EOF
-            chmod +x "$wrapperDir/clash"
+              chmod +x "$wrapperDir/$exe"
+            done
 
             "$ghcBinDir/ghc-pkg" recache --package-db="$testsuitePackageDb"
 

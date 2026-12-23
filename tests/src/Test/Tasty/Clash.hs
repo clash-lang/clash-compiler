@@ -126,6 +126,8 @@ data TestOptions =
     -- if 'hdlSim' is set, otherwise @["topEntity"]@.
     , vvpStdoutNonEmptyFail :: Bool
     -- ^ Whether a non-empty stdout means test failure when running VVP
+    , useClashi :: Bool
+    -- ^ Generate HDL with @clashi -e :vhdl@ (etc.) instead of @clash --vhdl@
     }
 
 allTargets :: [HDL]
@@ -145,6 +147,7 @@ instance Default TestOptions where
       , clashFlags=[]
       , buildTargets=BuildAuto
       , vvpStdoutNonEmptyFail=True
+      , useClashi=False
       }
 
 -- | Directory where testbenches live.
@@ -205,6 +208,7 @@ data ClashGenTest = ClashGenTest
   , cgModName :: String
   , cgOutputDirectory :: IO FilePath
   , cgHdlDirectory :: IO FilePath
+  , cgUseClashi :: Bool
   }
 
 commonArgs :: [String]
@@ -228,7 +232,7 @@ instance IsTest ClashGenTest where
    where
     program oDir hdlDir =
       TestProgram
-        "clash" (args oDir hdlDir) NoGlob PrintNeither False Nothing []
+        exe (args oDir hdlDir) NoGlob PrintNeither False Nothing []
 
     failingProgram oDir hdlDir (testExit, expectedErr) = let
         -- TODO: there's no easy way to test for the absence of something in stderr
@@ -237,12 +241,12 @@ instance IsTest ClashGenTest where
                      _ -> ExpectStdErr expectedErr
       in
       TestFailingProgram
-        (testExitCode testExit) "clash" (args oDir hdlDir) NoGlob PrintNeither
+        (testExitCode testExit) exe (args oDir hdlDir) NoGlob PrintNeither
         False (specificExitCode testExit) expected Nothing []
 
     args oDir hdlDir =
-      [ target
-      , "-i" <> cgSourceDirectory
+      target <>
+      [ "-i" <> cgSourceDirectory
       , cgModName
       , "-fclash-hdldir", hdlDir
       , "-odir", oDir
@@ -250,11 +254,17 @@ instance IsTest ClashGenTest where
       ] <> commonArgs
         <> cgExtraArgs
 
-    target =
+    exe = if cgUseClashi then "clashi" else "clash"
+
+    target
+      | cgUseClashi = ["-e", ":" <> hdlName]
+      | otherwise = ["--" <> hdlName]
+
+    hdlName =
       case cgBuildTarget of
-        VHDL          -> "--vhdl"
-        Verilog       -> "--verilog"
-        SystemVerilog -> "--systemverilog"
+        VHDL          -> "vhdl"
+        Verilog       -> "verilog"
+        SystemVerilog -> "systemverilog"
 
   testOptions = coerce (testOptions @TestProgram)
 
@@ -442,6 +452,7 @@ runTest1 modName opts@TestOptions{..} path target =
     , cgModName=modName
     , cgOutputDirectory=tmpDir
     , cgHdlDirectory=fmap (</> "hdl") tmpDir
+    , cgUseClashi=useClashi
     })
 
   emptyGroup = testGroup "empty" []
@@ -522,6 +533,7 @@ outputTest' modName target extraClashArgs extraGhcArgs path =
     , cgModName=modName
     , cgOutputDirectory=workDir
     , cgHdlDirectory=workDir
+    , cgUseClashi=False
     })
 
   clashBuild workDir = singleTest "clash (exec)" (ClashBinaryTest {
