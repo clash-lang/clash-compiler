@@ -210,9 +210,9 @@ flattenSpec =
   -- has been done to avoid #3036.
   topdownSuc collapseRHSNoops >->
   topdownSuc inlineCleanup >->
-  bottomup caseCon >-> -- https://github.com/clash-lang/clash-compiler/issues/3159 / #3204
-  bottomup flattenLet >-> -- https://github.com/clash-lang/clash-compiler/issues/3185
-  bottomup bindConstantVar >-> -- https://github.com/clash-lang/clash-compiler/issues/3041
+  -- These enable each other, so run them to a fixpoint. See #3159, #3185,
+  -- #3204, #3041 and #3612.
+  innerMost (chain [caseCon, flattenLet, bindConstantVar]) >->
   letTL
   where
     letTL = topdownSuc topLet

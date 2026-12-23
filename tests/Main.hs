@@ -897,6 +897,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3477_readback_sharing" def
         , runTest "T3587" def{hdlSim=[]}
         , runTest "T3587b" def{hdlSim=[]}
+        , runTest "T3612" def
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only
