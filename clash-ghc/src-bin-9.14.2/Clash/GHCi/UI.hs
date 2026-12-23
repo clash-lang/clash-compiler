@@ -2712,20 +2712,20 @@ makeHDL' backend opts lst = go =<< case lst of
         maybeToList $ (GHC.ml_hs_file . GHC.ms_location) top
       _ -> []
  where
+  -- GHCi has multiple home units, so we can't use 'GHC.setSessionDynFlags'.
+  -- Instead, we set flags like @:set@ does, and restore each unit's flags after.
   go srcs = do
-    logger <- getLogger
-    dflags <- GHC.getSessionDynFlags
-    goX logger dflags srcs `MC.finally` recover dflags
+    hug <- hsc_HUG <$> GHC.getSession
+    goX srcs `MC.finally` recover hug
 
-  goX logger dflags srcs = do
+  goX srcs = do
     -- Issue #439 step 1
-    (dflagsX,_,_) <- DynFlags.parseDynamicFlagsCmdLine logger dflags
-                       [ noLoc "-fobject-code"   -- For #439
-                       , noLoc "-fforce-recomp"  -- Actually compile to object-code
-                       , noLoc "-keep-tmp-files" -- To prevent linker errors from
-                                                 -- multiple calls to :hdl command
-                       ]
-    _ <- GHC.setSessionDynFlags dflagsX
+    addToProgramDynFlags
+      [ noLoc "-fobject-code"   -- For #439
+      , noLoc "-fforce-recomp"  -- Actually compile to object-code
+      , noLoc "-keep-tmp-files" -- To prevent linker errors from
+                                -- multiple calls to :hdl command
+      ]
     reloadModule ""
     -- Issue #439 step 2
     -- Unload any object files
@@ -2733,10 +2733,29 @@ makeHDL' backend opts lst = go =<< case lst of
     env <- GHC.getSession
     liftIO (Loader.unload (hscInterp env) env [])
     -- Finally generate the HDL
-    makeHDL backend (return ()) opts srcs
+    dflags <- userUnitDynFlags
+    makeHDLWithFlags backend (return ()) opts dflags srcs
 
-  recover dflags = do
-    _ <- GHC.setSessionDynFlags dflags
+  -- The active unit is GHCi's prompt unit, whose flags differ from the user's
+  -- (no import paths, extra package flags, interactive extensions). Use the
+  -- flags of the user's home unit instead.
+  userUnitDynFlags = do
+    hug <- hsc_HUG <$> GHC.getSession
+    let interactiveUnits = [interactiveGhciUnitId, interactiveSessionUnitId]
+    case [ homeUnitEnv_dflags hue
+         | (uid, hue) <- HUG.unitEnv_assocs hug
+         , uid `notElem` interactiveUnits ] of
+      [dflags] -> pure dflags
+      _ -> liftIO $ throwGhcException $ CmdLineError
+             "Clash does not support generating HDL with multiple home units"
+
+  recover oldHug = do
+    hug <- hsc_HUG <$> GHC.getSession
+    let restore uid homeUnitEnv = homeUnitEnv
+          { homeUnitEnv_dflags = homeUnitEnv_dflags (HUG.unitEnv_lookup uid oldHug) }
+    _ <- GHC.setProgramHUG =<< HUG.unitEnv_traverseWithKey (\uid -> pure . restore uid) hug
+    icdflags <- hsc_dflags <$> GHC.getSession
+    modifySessionM (GHC.initialiseInteractiveDynFlags icdflags)
     reloadModule ""
 
 makeHDL
@@ -2747,10 +2766,23 @@ makeHDL
   -> IORef ClashOpts
   -> [FilePath]
   -> m ()
-makeHDL Proxy startAction optsRef srcs = do
+makeHDL proxy startAction optsRef srcs = do
+  dflags <- GHC.getSessionDynFlags
+  makeHDLWithFlags proxy startAction optsRef dflags srcs
+
+-- | Like 'makeHDL', but with the given flags instead of the session's
+makeHDLWithFlags
+  :: forall backend m
+   . (GHC.GhcMonad m, Backend backend)
+  => Proxy backend
+  -> Ghc ()
+  -> IORef ClashOpts
+  -> DynFlags
+  -> [FilePath]
+  -> m ()
+makeHDLWithFlags Proxy startAction optsRef dflags srcs = do
   -- Validate every target before loading or synthesizing any of them.
   mapM_ (\src -> GHC.guessTarget src Nothing Nothing) srcs
-  dflags <- GHC.getSessionDynFlags
   liftIO $ do startTime <- Clock.getCurrentTime
               opts0  <- readIORef optsRef
               let opts1  = opts0 { opt_color = fromGhcOverridingBool (useColor dflags) }

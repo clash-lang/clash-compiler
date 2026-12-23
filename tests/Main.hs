@@ -48,16 +48,16 @@ ghcVersion3 =
   intercalate "." (map show (versionBranch compilerVersion <> [ghc_p1]))
 #endif
 
--- Directory clash binary is expected to live in
-cabalClashBinDir :: IO String
-cabalClashBinDir = makeAbsolute rel_path
+-- Directory a clash-ghc binary (e.g. clash, clashi) is expected to live in
+cabalClashBinDir :: String -> IO String
+cabalClashBinDir exe = makeAbsolute rel_path
  where
-  rel_path = printf templ platform ghcVersion3 (VERSION_clash_ghc :: String)
+  rel_path = printf templ platform ghcVersion3 (VERSION_clash_ghc :: String) exe exe
   platform :: String -- XXX: Hardcoded
   platform = case os of
      "mingw32" -> arch <> "-windows"
      _ -> arch <> "-" <> os
-  templ = "dist-newstyle/build/%s/ghc-%s/clash-ghc-%s/x/clash/build/clash/" :: String
+  templ = "dist-newstyle/build/%s/ghc-%s/clash-ghc-%s/x/%s/build/%s/" :: String
 
 -- | Set GHC_PACKAGE_PATH for local Cabal install. Currently hardcoded for Unix;
 -- override by setting @store_dir@ to point to local cabal installation.
@@ -110,10 +110,10 @@ setClashEnvs :: HasCallStack => RunWith -> IO ()
 setClashEnvs Global = setEnv "GHC_ENVIRONMENT" "-"
 setClashEnvs Stack = pure ()
 setClashEnvs Cabal = do
-  binDir <- cabalClashBinDir
+  binDirs <- mapM cabalClashBinDir ["clash", "clashi"]
   path <- getEnv "PATH"
   let seperator = case os of { "mingw32" -> ";"; _ -> ":" }
-  setEnv "PATH" (binDir <> seperator <> path)
+  setEnv "PATH" (intercalate seperator (binDirs <> [path]))
   setCabalPackagePaths
 
 clashTestRoot
@@ -562,6 +562,9 @@ runClashTest = defaultMain
       , clashTestGroup "CSignal"
         [ runTest "MAC" def{hdlSim=[]}
         , runTest "CBlockRamTest" def{hdlSim=[]}
+        ]
+      , clashTestGroup "Clashi"
+        [ runTest "Counter" def{hdlSim=[], useClashi=True}
         ]
       , clashTestGroup "CustomReprs"
         [ clashTestGroup "RotateC"
