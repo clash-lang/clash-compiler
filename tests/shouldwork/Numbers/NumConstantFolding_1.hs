@@ -33,6 +33,7 @@ tSigned16
     -- , cFiniteBits  @(Signed 16) -- broken
     , csClashSpecific @(Signed 16)
     , cResize         @(Signed 16)
+    , cSignedResize   @(Signed 16)
     )
 
 tBitVector16

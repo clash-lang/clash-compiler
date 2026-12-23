@@ -168,14 +168,16 @@ cBitPack = (r1,r2)
     r2 = unpack @n (lit 22251) + (lit 1000)
 
 cResize :: forall ty rep size. (ty ~ rep size, Resize rep, KnownNat size, Num (rep size), Num (rep (1+size)), Num (rep (size+1))) => _
-cResize = (r1,r2,r3,r4,r5,r6)
+cResize = (r1,r2,r3,r4,r5)
   where
     r1 = resize     @rep @size @(size+1) (lit 22260) + (lit 1000)
     r2 = resize     @rep @(size+1) @size (lit 22261) + (lit 1000)
     r3 = extend     @rep @size @1        (lit 22262) + (lit 1000)
     r4 = zeroExtend @rep @size @1        (lit 22263) + (lit 1000)
-    r5 = signExtend @rep @size @1        (lit 22264) + (lit 1000)
-    r6 = truncateB  @rep @size @1        (lit 22265) + (lit 1000)
+    r5 = truncateB  @rep @size @1        (lit 22265) + (lit 1000)
+
+cSignedResize :: forall ty rep size. (ty ~ rep size, SignedResize rep, KnownNat size, Num (rep size), Num (rep (1+size))) => _
+cSignedResize = signExtend @rep @size @1 (lit 22264) + (lit 1000)
 
 -- TODO classes
 -- Real?

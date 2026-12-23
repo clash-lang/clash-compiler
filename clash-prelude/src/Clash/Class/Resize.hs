@@ -16,6 +16,7 @@ Maintainer :  QBayLogic B.V. <devops@qbaylogic.com>
 
 module Clash.Class.Resize
  ( Resize(..)
+ , SignedResize(..)
 
  -- * Resize helpers
  , checkedResize
@@ -59,11 +60,14 @@ class Resize (f :: Nat -> Type) where
   extend = resize
   -- | Add extra zero bits in front of the MSB
   zeroExtend :: (KnownNat a, KnownNat b) => f a -> f (b + a)
-  -- | Add extra sign bits in front of the MSB
-  signExtend :: (KnownNat a, KnownNat b) => f a -> f (b + a)
-  signExtend = resize
   -- | Remove bits from the MSB
   truncateB :: KnownNat a => f (a + b) -> f a
+
+-- | Resize operations that only make sense for signed types. For unsigned
+-- types, use 'zeroExtend' or 'extend'.
+class Resize f => SignedResize (f :: Nat -> Type) where
+  -- | Add copies of the sign bit (the MSB) in front of the MSB
+  signExtend :: (KnownNat a, KnownNat b) => f a -> f (b + a)
 
 -- | Helper function of 'checkedFromIntegral', 'checkedResize' and 'checkedTruncateB'
 checkIntegralSimOnly ::

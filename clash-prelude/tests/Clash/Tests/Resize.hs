@@ -1,5 +1,6 @@
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE TypeFamilies #-}
 
@@ -16,10 +17,12 @@ import Control.DeepSeq (NFData)
 import Control.Exception (SomeException, try, evaluate)
 import Data.Either (isLeft, isRight)
 import Data.Proxy (Proxy(Proxy))
+import Data.String.Interpolate (__i)
 import GHC.TypeNats (KnownNat, SomeNat(..), type (<=), type (+), Nat, someNatVal)
 import Hedgehog ((===))
 import Numeric.Natural (Natural)
 import Test.Tasty (TestTree, testGroup, defaultMain)
+import Test.Tasty.AssertGhc (Expected (..), testCaseGhc)
 import Test.Tasty.Hedgehog (testPropertyNamed)
 import Test.Tasty.QuickCheck (testProperty, discard, ioProperty, counterexample)
 
@@ -225,6 +228,22 @@ truncateIndexViaBitsProp = H.property $ do
     withSomeSNat (max n m - min n m) $ \(SNat :: SNat b) -> do
       indexViaBitsPropT @(a + b) @a (Resize.truncateB @Index @a @b)
 
+-- | Compile @signExtend (0 :: t 4) :: t 8@ for type constructor /t/
+signExtendCase :: String -> Expected -> TestTree
+signExtendCase t =
+  testCaseGhc t
+    [__i|
+      import Clash.Prelude
+      test :: #{t} 8
+      test = signExtend (0 :: #{t} 4)
+    |]
+
+signExtendUnsignedErrors :: String -> [String]
+signExtendUnsignedErrors t =
+  [ "'signExtend' is not defined for unsigned type '" <> t <> "', as it has no sign bit."
+  , "Possible fix: use 'zeroExtend' or 'extend' to add zeros in front of the MSB."
+  ]
+
 -- | Succeed if evaluating leads to a non-XException Exception
 expectExceptionNoX :: (Show a, NFData a) => a -> Q.Property
 expectExceptionNoX a0 = ioProperty $ do
@@ -252,6 +271,21 @@ tests = testGroup "Resize"
   , testGroup "Index"
     [ testPropertyNamed "resizeIndexViaBitsProp" "resizeIndexViaBitsProp" resizeIndexViaBitsProp
     , testPropertyNamed "truncateIndexViaBitsProp" "truncateIndexViaBitsProp" truncateIndexViaBitsProp
+    ]
+  , testGroup "signExtend"
+    [ signExtendCase "Signed" ExpectSuccess
+    , signExtendCase "Unsigned" (ExpectFailure (signExtendUnsignedErrors "Unsigned"))
+    , signExtendCase "Index" (ExpectFailure (signExtendUnsignedErrors "Index"))
+    , signExtendCase "BitVector" $ ExpectFailure $
+        signExtendUnsignedErrors "BitVector" <>
+        [ "Possible fix: to repeat the MSB, convert to 'Signed' first: pack (signExtend (unpack x :: Signed n))" ]
+    , testCaseGhc "SignedResize implies Resize"
+        [__i|
+          import Clash.Prelude
+          test :: (SignedResize f, KnownNat n) => f n -> f (1 + n)
+          test = extend
+        |]
+        ExpectSuccess
     ]
   ]
 

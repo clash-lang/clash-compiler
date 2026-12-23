@@ -93,7 +93,8 @@ import GHC.Natural                (naturalToInteger)
 import GHC.Stack                  (HasCallStack)
 import GHC.TypeError
   ( Assert
-  , ErrorMessage (ShowType)
+  , ErrorMessage (ShowType, Text, (:$$:))
+  , TypeError
   )
 import GHC.TypeLits
   ( KnownNat
@@ -115,7 +116,7 @@ import Clash.Class.BitPack.Internal (BitPack (..), packXWith)
 import Clash.Class.Num            (ExtendingNum (..), SaturatingNum (..),
                                    SaturationMode (..))
 import Clash.Class.Parity         (Parity (..))
-import Clash.Class.Resize         (Resize (..))
+import Clash.Class.Resize         (Resize (..), SignedResize (..))
 import Clash.Class.BitPack.BitIndex (replaceBit)
 import Clash.Magic                 (clashSimulation)
 import Clash.Sized.Internal       (formatRange)
@@ -573,6 +574,14 @@ instance Resize Index where
   resize     = resize#
   zeroExtend = extend
   truncateB  = resize#
+
+instance
+  TypeError
+    ( 'Text "'signExtend' is not defined for unsigned type 'Index', as it has no sign bit."
+        ':$$: 'Text "Possible fix: use 'zeroExtend' or 'extend' to add zeros in front of the MSB."
+    ) =>
+  SignedResize Index where
+  signExtend = error "Index.signExtend: unreachable"
 
 resize# :: forall m n . KnownNat m => Index n -> Index m
 resize# (I i) = fromInteger_INLINE (i `mod` (2 ^ natToInteger @(CLogWZ 2 m 0)))

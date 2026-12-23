@@ -41,9 +41,10 @@ Nothing
 Just 100
 
 === Change the width, keep the type
-Use 'Clash.Class.Resize.resize', 'Clash.Class.Resize.zeroExtend',
-'Clash.Class.Resize.signExtend' or 'Clash.Class.Resize.truncateB' from the
-'Clash.Class.Resize.Resize' class. Making a number narrower with
+Use 'Clash.Class.Resize.resize', 'Clash.Class.Resize.zeroExtend' or
+'Clash.Class.Resize.truncateB' from the 'Clash.Class.Resize.Resize' class, or
+'Clash.Class.Resize.signExtend' from the 'Clash.Class.Resize.SignedResize'
+class. Making a number narrower with
 'Clash.Class.Resize.truncateB' drops its most significant bits.
 'Clash.Class.Resize.resize' does the same, except for signed numbers: it keeps
 the sign bit and drops the bits next to it. For 'Clash.Sized.Index.Index', the
