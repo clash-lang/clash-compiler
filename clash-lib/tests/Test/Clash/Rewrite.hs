@@ -537,7 +537,7 @@ expToTerm typs0 = \case
       (typs1, decls1) = parseDecls typs0 decls0
       body1 = expToTerm typs1 body0
     in
-      C.Letrec decls1 body1
+      C.Let (C.Rec decls1) body1
 
  -- Unsupported expression
   e -> error ("expToTerm: " <> show e)
@@ -740,7 +740,7 @@ argUniques = map $ \case
 
 -- | The binders of a let-expression, or none for any other term
 letBinders :: C.Term -> [C.Id]
-letBinders (C.Letrec bs _) = map fst bs
+letBinders (C.Let (C.bindToList -> bs) _) = map fst bs
 letBinders _ = []
 
 -- | Term binders that shadow a binder they are in scope of, or another binder
@@ -754,7 +754,7 @@ shadowingBinders = go []
     C.TyLam _ e -> go scope e
     C.App e1 e2 -> go scope e1 <> go scope e2
     C.TyApp e _ -> go scope e
-    C.Letrec bs e ->
+    C.Let (C.bindToList -> bs) e ->
       let is = map fst bs
           scope1 = map C.varUniq is <> scope
       in  check scope is <> concatMap (go scope1 . snd) bs <> go scope1 e
@@ -849,17 +849,17 @@ tests = testGroup "Test.Clash.Rewrite"
 
       , testCase "let" $
           assertStructurallyEqual
-            (C.Letrec
+            (C.Let (C.Rec
               [ (localId C.User "x" 0 intTy, C.Literal (C.IntLiteral 5))
               , (localId C.User "x" 1 intTy, intVar C.User "x" 0)
-              ]
+              ])
               (intVar C.User "x" 1))
             (parseToTerm "let { x_0, x_1 :: Int; x_0 = 5; x_1 = x_0 } in x_1")
 
       , testCase "let with an inline type annotation" $
           assertStructurallyEqual
-            (C.Letrec
-              [(localId C.User "x" 0 intTy, C.Literal (C.IntLiteral 5))]
+            (C.Let (C.Rec
+              [(localId C.User "x" 0 intTy, C.Literal (C.IntLiteral 5))])
               (intVar C.User "x" 0))
             (parseToTerm "let { (x_0 :: Int) = 5 } in x_0")
 
@@ -867,10 +867,10 @@ tests = testGroup "Test.Clash.Rewrite"
       -- declared in, so their types have to be collected up front
       , testCase "let with a forward reference" $
           assertStructurallyEqual
-            (C.Letrec
+            (C.Let (C.Rec
               [ (localId C.User "x" 0 intTy, intVar C.User "y" 1)
               , (localId C.User "y" 1 intTy, C.Literal (C.IntLiteral 5))
-              ]
+              ])
               (intVar C.User "x" 0))
             (parseToTerm "let { (x_0 :: Int) = y_1; (y_1 :: Int) = 5 } in x_0")
 
@@ -923,8 +923,8 @@ tests = testGroup "Test.Clash.Rewrite"
 
       , testCase "lambda binder typed by an enclosing let" $
           assertStructurallyEqual
-            (C.Letrec
-              [(localId C.User "x" 0 intTy, C.Literal (C.IntLiteral 5))]
+            (C.Let (C.Rec
+              [(localId C.User "x" 0 intTy, C.Literal (C.IntLiteral 5))])
               (C.Lam (localId C.User "y" 1 intTy) (intVar C.User "x" 0)))
             (parseToTerm "let { x_0, y_1 :: Int; x_0 = 5 } in \\y_1 -> x_0")
 
@@ -1061,8 +1061,8 @@ tests = testGroup "Test.Clash.Rewrite"
 
       , testCase "explicit scope on a let binder" $
           assertStructurallyEqual
-            (C.Letrec
-              [(mkId C.GlobalId C.User "x" 0 intTy, C.Literal (C.IntLiteral 5))]
+            (C.Let (C.Rec
+              [(mkId C.GlobalId C.User "x" 0 intTy, C.Literal (C.IntLiteral 5))])
               (globalIntVar C.User "x" 0))
             (parseToTerm "let { x_G0 :: Int; x_G0 = 5 } in x_G0")
 

@@ -9,7 +9,7 @@
 -- enclosing function (here: 'absurd''), the primitive's type keeps mentioning
 -- @a@ after 'absurd'' is instantiated at @Int@, because substitution does not
 -- look inside the types of primitives. Clash then fails to bring 'absurd''
--- into normal form ("Not in normal form: no Letrec", with type @Never -> a@).
+-- into normal form ("Not in normal form: no let", with type @Never -> a@).
 -- Nowadays the empty case becomes @undefined \@a@, where
 -- @undefined :: forall a. a@, so the type variable is an ordinary type
 -- argument.

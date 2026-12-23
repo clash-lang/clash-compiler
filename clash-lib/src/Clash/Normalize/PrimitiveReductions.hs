@@ -1,7 +1,7 @@
 {-|
   Copyright  :  (C) 2015-2016, University of Twente,
                     2016     , Myrtle Software Ltd,
-                    2021-2024, QBayLogic B.V.
+                    2021-2026, QBayLogic B.V.
   License    :  BSD2 (see the file LICENSE)
   Maintainer :  QBayLogic B.V. <devops@qbaylogic.com>
 
@@ -314,7 +314,7 @@ reduceReverse n elTy vArg (TransformContext inScope0 _ctx) = do
       let (uniqs1,(vars,elems)) = second (second sconcat . NE.unzip)
                                 $ extractElems uniqs0 inScope0 consCon elTy 'V' n vArg
           lbody = mkVec nilCon consCon elTy n (reverse (NE.toList vars))
-          lb    = Letrec (NE.init elems) lbody
+          lb    = Let (Rec (NE.init elems)) lbody
       uniqSupply Lens..= uniqs1
       changed lb
   go _ ty = error $ $(curLoc) ++ "reduceReverse: argument does not have a vector type: " ++ showPpr ty
@@ -459,7 +459,7 @@ reduceImap n argElTy resElTy _kn fun arg (TransformContext is0 ctx) = do
                                    . Literal . IntegerLiteral . toInteger) [0..(n-1)]
             funApps          = zipWith (\i v -> App (App fun1 i) v) idxs (NE.toList vars)
             lbody            = mkVec nilCon consCon resElTy n funApps
-            lb               = Letrec (NE.init elems) lbody
+            lb               = Let (Rec (NE.init elems)) lbody
         uniqSupply Lens..= uniqs2
         changed lb
     go _ ty = error $ $(curLoc) ++ "reduceImap: argument does not have a vector type: " ++ showPpr ty
@@ -515,7 +515,7 @@ reduceIterateI n aTy vTy _kn f0 a (TransformContext is0 ctx) = do
   --   in
   --     (a :> el1 :> el2 :> el3 :> ..)
   --
-  changed (Letrec (zip elementIds elems) vec)
+  changed (Let (Rec (zip elementIds elems)) vec)
 
 -- | Replace an application of the @Clash.Sized.Vector.traverse#@ primitive on
 -- vectors of a known length @n@, by the fully unrolled recursive "definition"
@@ -598,11 +598,11 @@ reduceTraverse n aTy fTy bTy dict fun arg (TransformContext is0 ctx) = do
                                                         (Var (funcDicIds!!0))
                                                         bTy n funApps
 
-              lb      = Letrec ([((apDictIds!!0), funcTm)
+              lb      = Let (Rec ([((apDictIds!!0), funcTm)
                                 ,((apDictIds!!1), pureTm)
                                 ,((apDictIds!!2), apTm)
                                 ,((funcDicIds!!0), fmapTm)
-                                ] ++ elemBinds) lbody
+                                ] ++ elemBinds)) lbody
           uniqSupply Lens..= uniqs3
           lift (changed lb)
     go _ _ ty = error $ $(curLoc) ++ "reduceTraverse: argument does not have a vector type: " ++ showPpr ty
@@ -738,7 +738,7 @@ reduceFold n aTy fun arg (TransformContext is0 ctx) = do
             (uniqs1,(vars,elems)) = second (second sconcat . NE.unzip)
                                   $ extractElems uniqs0 is1 consCon aTy 'F' n arg
             lbody            = foldV fun1 (NE.toList vars)
-            lb               = Letrec (NE.init elems) lbody
+            lb               = Let (Rec (NE.init elems)) lbody
         uniqSupply Lens..= uniqs1
         changed lb
     go _ ty = error $ $(curLoc) ++ "reduceFold: argument does not have a vector type: " ++ showPpr ty
@@ -804,7 +804,7 @@ reduceDFold n aTy _kn _motive fun start arg (TransformContext is0 _ctx) = do
                 witnessTc <- UniqMap.lookup tupTcNm tcm
                 Maybe.listToMaybe (tyConDataCons witnessTc)
             lbody = doFold ubp (buildSNat snatDc) (n-1) (NE.toList vars)
-            lb    = Letrec (NE.init elems) lbody
+            lb    = Let (Rec (NE.init elems)) lbody
         uniqSupply Lens..= uniqs1
         changed lb
     go _ ty = error $ $(curLoc) ++ "reduceDFold: argument does not have a vector type: " ++ showPpr ty
@@ -841,7 +841,7 @@ reduceHead n aTy vArg (TransformContext inScope _ctx) = do
         uniqs0 <- Lens.use uniqSupply
         let (uniqs1,(vars,elems)) = second (second sconcat . NE.unzip)
                                   $ extractElems uniqs0 inScope consCon aTy 'H' n vArg
-            lb = Letrec [NE.head elems] (NE.head vars)
+            lb = Let (Rec [NE.head elems]) (NE.head vars)
         uniqSupply Lens..= uniqs1
         changed lb
     go _ ty = error $ $(curLoc) ++ "reduceHead: argument does not have a vector type: " ++ showPpr ty
@@ -870,7 +870,7 @@ reduceTail n aTy vArg (TransformContext inScope _ctx) = do
         let (uniqs1,(_,elems)) = second (second sconcat . NE.unzip)
                                $ extractElems uniqs0 inScope consCon aTy 'L' n vArg
             b@(tB,_)     = elems NE.!! 1
-            lb           = Letrec [b] (Var tB)
+            lb           = Let (Rec [b]) (Var tB)
         uniqSupply Lens..= uniqs1
         changed lb
     go _ ty = error $ $(curLoc) ++ "reduceTail: argument does not have a vector type: " ++ showPpr ty
@@ -902,7 +902,7 @@ reduceLast n aTy vArg (TransformContext inScope _ctx) = do
         uniqSupply Lens..= uniqs1
         case n of
          0 -> changed (TyApp (Prim NP.undefined) aTy)
-         _ -> changed (Letrec (NE.init (sconcat elems)) (Var tB))
+         _ -> changed (Let (Rec (NE.init (sconcat elems))) (Var tB))
     go _ ty = error $ $(curLoc) ++ "reduceLast: argument does not have a vector type: " ++ showPpr ty
 
 -- | Replace an application of the @Clash.Sized.Vector.init@ primitive on
@@ -972,7 +972,7 @@ reduceAppend n m aTy lArg rArg (TransformContext inScope _ctx) = do
                                      $ extractElems uniqs0 inScope consCon aTy
                                          'C' n lArg
                lbody        = appendToVec consCon aTy rArg (n+m) (NE.toList vars)
-               lb           = Letrec (NE.init elems) lbody
+               lb           = Let (Rec (NE.init elems)) lbody
            uniqSupply Lens..= uniqs1
            changed lb
     go _ ty = error $ $(curLoc) ++ "reduceAppend: argument does not have a vector type: " ++ showPpr ty
@@ -1036,7 +1036,7 @@ reduceUnconcat unconcatPrimInfo n m aTy _kn sm arg (TransformContext inScope _ct
             -- let (mvec,nextVec) = splitAt sm arg
             -- in Cons mvec (unconcat sm nextVec)
             lBody = mkVecCons consCon innerVecTy n mvec nextUnconcat
-            lb = Letrec lbs lBody
+            lb = Let (Rec lbs) lBody
 
           uniqSupply Lens..= uniqs1
           changed lb
@@ -1196,7 +1196,7 @@ reduceReplace_int n aTy vTy _kn v i newA (TransformContext is0 _ctx) = do
       -- Replace every element with (if i == elIndex then newA else oldA)
       let replacedEls = zipWith (replace_intElement tcm iDc iTy) (NE.toList vars) [0..]
           lbody       = mkVec nilCon consCon aTy n replacedEls
-          lb          = Letrec (NE.init elems) lbody
+          lb          = Let (Rec (NE.init elems)) lbody
       uniqSupply Lens..= uniqs1
       changed lb
   go _ ty = error $ $(curLoc) ++ "reduceReplace_int: argument does not have "
@@ -1306,7 +1306,7 @@ reduceIndex_int n aTy _kn v i (TransformContext is0 _ctx) = do
       let indexed = foldr (index_intElement tcm iDc iTy)
                               (TyApp (Prim NP.undefined) aTy)
                               (zip (NE.toList vars) [0..])
-          lb      = Letrec (NE.init elems) indexed
+          lb      = Let (Rec (NE.init elems)) indexed
       uniqSupply Lens..= uniqs1
       changed lb
   go _ ty = error $ $(curLoc) ++ "indexReplace_int: argument does not have "
@@ -1345,7 +1345,7 @@ reduceDTFold n aTy _kn _motive lrFun brFun arg (TransformContext inScope _ctx) =
                   snatTc <- UniqMap.lookup snatTcNm tcm
                   Maybe.listToMaybe (tyConDataCons snatTc)
                lbody = doFold (buildSNat snatDc) (n-1) (NE.toList vars)
-               lb = Letrec (NE.init elems) lbody
+               lb = Let (Rec (NE.init elems)) lbody
            uniqSupply Lens..= uniqs1
            changed lb
     go _ ty = error $ $(curLoc) ++ "reduceDTFold: argument does not have a vector type: " ++ showPpr ty
@@ -1394,7 +1394,7 @@ reduceTFold n aTy _kn _motive lrFun brFun arg (TransformContext inScope _ctx) = 
                   snatTc <- UniqMap.lookup snatTcNm tcm
                   Maybe.listToMaybe (tyConDataCons snatTc)
                lbody = doFold (buildSNat snatDc) (n-1) vars
-               lb = (Letrec elems lbody)
+               lb = (Let (Rec elems) lbody)
            uniqSupply Lens..= uniqs1
            changed lb
     go _ ty = error $ $(curLoc) ++ "reduceTFold: argument does not have a tree type: " ++ showPpr ty

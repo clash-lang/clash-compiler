@@ -77,7 +77,7 @@ import Clash.Core.Name (OccName, nameOcc)
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
   ( Alt, LetBinding, Pat(..), PrimInfo(..), Term(..), TickInfo(..)
-  , collectArgs, collectArgsTicks, mkApps, mkTicks, patIds, stripTicks)
+  , Bind (..), bindView, collectArgs, collectArgsTicks, mkApps, mkTicks, patIds, stripTicks)
 import Clash.Core.TyCon (TyConMap, TyConName, tyConDataCons)
 import Clash.Core.Type
   ( Type, TypeView (..), coreView, isPolyFunTy, mkTyConApp, splitFunForallTy
@@ -203,7 +203,7 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
          -- Do the same for the actual case expression
          (e1,_,_) <- collectGlobals isCtx1 substitution [] e
          -- Let-bind all the lifted function
-         let lb = Letrec (zip funOutIds lifted1) e1
+         let lb = Let (Rec (zip funOutIds lifted1)) e1
          -- Do an initial dead-code elimination pass, as `mkDisJoint` doesn't
          -- clean-up unused let-binders.
          lb1 <- bottomupR $(asRewriteQ deadCode) ctx lb
@@ -367,13 +367,13 @@ collectGlobals is0 substitution seen e@(collectArgsTicks -> (fun, args@(_:_), ti
 -- the ANF, CSE, and DeadCodeRemoval pass all duplicates are removed.
 --
 -- I think we should be able to do better, but perhaps we cannot fix it here.
-collectGlobals is0 substitution seen (Letrec lbs body) = do
+collectGlobals is0 substitution seen (Let (bindView -> (lbs, mkBind)) body) = do
   let is1 = extendInScopeSetList is0 (map fst lbs)
   (body1,isBody,collectedBody) <-
     collectGlobals is1 substitution seen body
   (lbs1,isBndrs,collectedBndrs) <-
     collectGlobalsLbs is1 substitution (map fst collectedBody ++ seen) lbs
-  return ( Letrec lbs1 body1
+  return ( Let (mkBind lbs1) body1
          , unionInScope isBody isBndrs
          , map (second (second (LB lbs1))) (collectedBody ++ collectedBndrs)
          )
@@ -531,7 +531,7 @@ mkDisjointGroup inScope (fun,(seen,cs)) = do
         return (funApp, seen)
       [(v,(ty,ct))] -> do
         let e = genCase tcm tupTcm ty [ty] (fmap (:[]) ct)
-        return (Letrec [(v,e)] funApp, seen)
+        return (Let (Rec [(v,e)]) funApp, seen)
       _ -> do
         let (vs,zs) = unzip lbs
             csL :: [CaseTree Term]
@@ -545,7 +545,7 @@ mkDisjointGroup inScope (fun,(seen,cs)) = do
           Monad.zipWithM (\v n ->
             (v,) <$> mkBigTupSelector inScope tcm tupTcm (Var tupIn) tys n)
             vs [0..]
-        return (Letrec ((tupIn,ct):projections) funApp, seen)
+        return (Let (Rec ((tupIn,ct):projections)) funApp, seen)
 
 -- | Create a selector for the case-tree of the argument. If the argument is
 -- representable create a let-binding for the created selector, and return
@@ -617,7 +617,7 @@ genCase tcm tupTcm ty argTys = go
       mkBigTupTm tcm tupTcm (List.zipEqual argTys tms)
 
     go (LB lb ct) =
-      Letrec lb (go ct)
+      Let (Rec lb) (go ct)
 
     go (Branch scrut [(p,ct)]) =
       let ct' = go ct

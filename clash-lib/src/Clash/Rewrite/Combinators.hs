@@ -26,7 +26,7 @@ import           Control.Monad               ((>=>))
 import qualified Control.Monad.Writer        as Writer
 import qualified Data.Monoid                 as Monoid
 
-import           Clash.Core.Term             (Term (..), CoreContext (..), primArg, patIds)
+import           Clash.Core.Term             (Term (..), CoreContext (..), bindView, primArg, patIds)
 import           Clash.Core.VarEnv
   (extendInScopeSet, extendInScopeSetList)
 import           Clash.Rewrite.Types
@@ -55,10 +55,10 @@ allR trans (TransformContext is c) (TyApp e ty) =
 allR trans (TransformContext is c) (Cast e ty1 ty2) =
   Cast <$> trans (TransformContext is (CastBody:c)) e <*> pure ty1 <*> pure ty2
 
-allR trans (TransformContext is c) (Letrec xes e) = do
+allR trans (TransformContext is c) (Let (bindView -> (xes, mkBind)) e) = do
   xes' <- traverse rewriteBind xes
   e'   <- trans (TransformContext is' (LetBody xes:c)) e
-  return (Letrec xes' e')
+  return (Let (mkBind xes') e')
  where
   bndrs              = map fst xes
   is'                = extendInScopeSetList is (map fst xes)

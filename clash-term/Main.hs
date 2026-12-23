@@ -1,11 +1,11 @@
 {-|
-  Copyright   :  (C) 2019, QBayLogic
+  Copyright   :  (C) 2019-2026, QBayLogic
   License     :  BSD2 (see the file LICENSE)
   Maintainer  :  Orestis Melkonian <melkon.or@gmail.com>
 
   Entry point for the @clash-term@ executable.
 -}
-{-# LANGUAGE ScopedTypeVariables, TypeApplications, TypeFamilies, InstanceSigs, ExplicitForAll #-}
+{-# LANGUAGE ScopedTypeVariables, TypeApplications, TypeFamilies, InstanceSigs, ExplicitForAll, ViewPatterns #-}
 
 {-# OPTIONS_GHC -fno-warn-orphans       #-}
 {-# OPTIONS_GHC -fno-warn-type-defaults #-}
@@ -18,7 +18,7 @@ import Data.Maybe  (fromJust)
 import qualified Data.ByteString.Lazy as BL
 
 import Clash.Core.Term     ( Term (..), LetBinding, Pat (..), Alt
-                           , Context, CoreContext (..) )
+                           , Context, CoreContext (..), bindToList, bindView )
 import Clash.Core.Var      (Id)
 import Clash.Rewrite.Types (RewriteStep (..))
 import Clash.Core.Pretty   ( ClashDoc, ClashAnnotation (..), SyntaxElement (..)
@@ -102,11 +102,11 @@ instance Diff Term where
           App l (go r)
         (TyApp e ty, TyAppC) ->
           TyApp (go e) ty
-        (Letrec bnds body, LetBinding i' _) ->
-          Letrec (mapBindings i' bnds) body
-        (Letrec bnds t, LetBody is) ->
-          if (fst <$> bnds) == (fst <$> is)
-            then Letrec bnds (go t)
+        (Let (bindView -> (bnds, mkBind)) body, LetBinding i' _) ->
+          Let (mkBind (mapBindings i' bnds)) body
+        (Let bind t, LetBody is) ->
+          if (fst <$> bindToList bind) == (fst <$> is)
+            then Let bind (go t)
             else error "Ctx.LetBody: different bindings"
         (Lam i t, LamBody i') ->
           if i == i'

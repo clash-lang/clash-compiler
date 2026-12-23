@@ -1,6 +1,6 @@
 {-|
   Copyright  :  (C) 2012-2016, University of Twente,
-                    2021-2024, QBayLogic B.V.
+                    2021-2026, QBayLogic B.V.
   License    :  BSD2 (see the file LICENSE)
   Maintainer :  QBayLogic B.V. <devops@qbaylogic.com>
 
@@ -370,7 +370,7 @@ classifyFunction = go (TermClassification 0 0 0)
   where
     go !c (Lam _ e)     = go c e
     go !c (TyLam _ e)   = go c e
-    go !c (Letrec bs _) = List.foldl' go c (map snd bs)
+    go !c (Let (bindToList -> bs) _) = List.foldl' go c (map snd bs)
     go !c e@(App {}) = case fst (collectArgs e) of
       Prim {} -> c & primitive +~ 1
       Var {}  -> c & function +~ 1

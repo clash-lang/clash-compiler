@@ -89,7 +89,7 @@ anfTerm :: Unique -> Term
 anfTerm bUniq =
   mkApps (Var kId)
     [ Left (App (Var hId) (Var xId))
-    , Left (Letrec [(b, intLit 3)] (Var b)) ]
+    , Left (Let (Rec [(b, intLit 3)]) (Var b)) ]
  where
   b = intId User "b" bUniq
 
@@ -214,7 +214,7 @@ runANFBesideLet mUniq e =
   runSingleTransformation def def (inScopeOf (Lens.toListOf freeLocalIds tm)) makeANF tm
  where
   m = intId User "m" mUniq
-  tm = mkApps (Var kId) [Left e, Left (Letrec [(m, App (Var hId) (Var xId))] (Var m))]
+  tm = mkApps (Var kId) [Left e, Left (Let (Rec [(m, App (Var hId) (Var xId))]) (Var m))]
 
 tests :: TestTree
 tests =
@@ -259,7 +259,7 @@ tests =
         let c = intId User "c" 92 in
         runUnusedExistentialANF (\_ -> App (Var hId) (Var xId))
           >>= assertAlphaEq
-                (Letrec [(c, App (Var hId) (Var xId))] (unusedExistentialCase (\_ -> Var c)))
+                (Let (Rec [(c, App (Var hId) (Var xId))]) (unusedExistentialCase (\_ -> Var c)))
       -- ANF finds the variables above because they end up free. It gives all
       -- binders their own unique first, so that a let-binder with the unique
       -- of such a variable can't capture it. Here @m@ has the unique of @n@.

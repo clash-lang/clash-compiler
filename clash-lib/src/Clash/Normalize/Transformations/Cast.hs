@@ -24,7 +24,7 @@ import GHC.Stack (HasCallStack)
 import Clash.Core.Name (nameOcc)
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
-  (Bind, LetBinding, Term(..), bindToList, collectArgs, stripTicks)
+  (Bind, LetBinding, Term(..), bindView, collectArgs, stripTicks)
 import Clash.Core.TermInfo (isCast)
 import Clash.Core.Type (Type, normalizeType)
 import Clash.Core.Var (isGlobalId, varName)
@@ -165,11 +165,12 @@ splitCastWorkWorker
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
 splitCastWorkWorker ctx@(TransformContext is0 _) node bind body = do
   (vss', Monoid.getAny -> hasChanged) <-
-    listen (mapM (splitCastLetBinding is0) (bindToList bind))
+    listen (mapM (splitCastLetBinding is0) vs)
   let vs' = concat vss'
-  if hasChanged then changed (Letrec vs' body)
+  if hasChanged then changed (Let (mkBind vs') body)
                 else return node
  where
+  (vs, mkBind) = bindView bind
   splitCastLetBinding
     :: InScopeSet
     -> LetBinding
