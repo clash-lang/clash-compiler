@@ -28,6 +28,7 @@
 
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecursiveDo #-}
 {-# LANGUAGE ViewPatterns #-}
@@ -44,6 +45,8 @@ module Clash.Normalize.Transformations.DEC
 import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad.Extra (andM)
+import Control.Monad.State.Strict (State)
+import qualified Control.Monad.State.Strict as State
 import Data.Bifunctor (first, second)
 import Data.Bits ((.&.), complement)
 import Data.Coerce (coerce)
@@ -78,6 +81,7 @@ import Clash.Core.HasType
 import Clash.Core.Literal (Literal(..))
 import Clash.Core.Name (OccName, nameOcc)
 import Clash.Core.Pretty (showPpr)
+import Clash.Core.Subst (extendIdSubstList, mkSubst, substTm)
 import Clash.Core.Term
   ( Alt, LetBinding, Pat(..), PrimInfo(..), Term(..), TickInfo(..)
   , Bind (..), bindToList, bindView, collectArgs, collectArgsTicks, mkApps, mkTicks, patIds, stripTicks)
@@ -90,7 +94,7 @@ import Clash.Core.Util
 import Clash.Core.Var (Id, Var, isGlobalId, varName)
 import Clash.Core.VarEnv
   ( InScopeSet, elemInScopeSet, extendInScopeSet, extendInScopeSetList
-  , notElemInScopeSet, unionInScope)
+  , notElemInScopeSet, unionInScope, uniqAway)
 import qualified Clash.Data.UniqMap as UniqMap
 import qualified Clash.Normalize.Primitives as NP
 import Clash.Normalize.Transformations.Letrec (deadCode)
@@ -181,13 +185,17 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e scrut alt
       [ pure (not (null disJoint))
       , not <$> isWorkFree workFreeBinders tcm bndrs scrut
       , not <$> isUntranslatable False scrut ]
-    if bindScrut
-      then do
-        let scrutTy = inferCoreTypeOf tcm scrut
-        scrutId <- mkInternalVar isCollected "case_scrut" scrutTy
-        changed (Let (NonRec scrutId scrut) (Case (Var scrutId) altsTy alts))
-      else
-        liftDisjoint tcm isCollected disJoint
+    -- Recursive let-bindings get a copy for every lifted function that uses
+    -- them, so move them out of the alternatives first as well.
+    let (floated,e1) = floatRecursiveLets isCollected e
+    if | bindScrut -> do
+          let scrutTy = inferCoreTypeOf tcm scrut
+          scrutId <- mkInternalVar isCollected "case_scrut" scrutTy
+          changed (Let (NonRec scrutId scrut) (Case (Var scrutId) altsTy alts))
+       | not (null disJoint), not (null floated) ->
+          changed (Let (Rec floated) e1)
+       | otherwise ->
+          liftDisjoint tcm isCollected disJoint
   where
     liftDisjoint tcm isCollected disJoint =
       if null disJoint
@@ -286,6 +294,55 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e scrut alt
       Nothing -> error ($curLoc ++ "no case-tree for " ++ showPpr fun)
 
 disjointExpressionConsolidationWorker _ e _ _ _ = return e
+
+-- | Take groups of recursive let-bindings out of the alternatives of a
+-- case-expression, if they don't mention variables that are bound there.
+--
+-- Doing the same for other let-bindings would hide the applications in them from
+-- 'collectGlobals'. It doesn't look inside recursive groups to begin with.
+floatRecursiveLets
+  :: InScopeSet
+  -- ^ All variables in the expression, both free and bound
+  -> Term
+  -> ([LetBinding], Term)
+floatRecursiveLets is0 e0 = (floated, e1)
+ where
+  (e1, (_, floated)) = State.runState (go [] e0) (is0, [])
+
+  -- The first argument is the list of variables bound by the expressions that we
+  -- traversed
+  go :: [Var Term] -> Term -> State (InScopeSet, [LetBinding]) Term
+  go bound = \case
+    Case scrut ty alts -> Case scrut ty <$> mapM (goAlt bound) alts
+    Let (NonRec i e) body -> Let (NonRec i e) <$> go (i : bound) body
+    Let (Rec binds) body -> goGroups bound (sccLetBindings binds) body
+    Tick tick e -> Tick tick <$> go bound e
+    e -> return e
+
+  goAlt bound (pat, e) = (pat,) <$> go (coerce tvs ++ ids ++ bound) e
+   where
+    (tvs, ids) = patIds pat
+
+  goGroups bound [] body = go bound body
+  goGroups bound (Graph.CyclicSCC binds : groups) body
+    | all (localVarsDoNotOccurIn bound . snd) binds = do
+        (isN, floatedN) <- State.get
+        let (isN1, binders) = List.mapAccumL uniqueBinder isN (map fst binds)
+            subst = extendIdSubstList (mkSubst isN1)
+                                      (zip (map fst binds) (map Var binders))
+            substitute = substTm "floatRecursiveLets" subst
+        State.put (isN1, zip binders (map (substitute . snd) binds) ++ floatedN)
+        goGroups bound (map (fmap (second substitute)) groups) (substitute body)
+  goGroups bound (group:groups) body = do
+    let binds = Graph.flattenSCC group
+    Let (mkBinds group) <$> goGroups (map fst binds ++ bound) groups body
+
+  mkBinds (Graph.AcyclicSCC (i, e)) = NonRec i e
+  mkBinds (Graph.CyclicSCC binds) = Rec binds
+
+  uniqueBinder isN i = (extendInScopeSet isN i1, i1)
+   where
+    i1 = uniqAway isN i
 
 decFunName :: Term -> OccName
 decFunName fun = last . Text.splitOn "." $ case collectArgs fun of

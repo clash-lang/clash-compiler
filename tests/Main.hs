@@ -715,6 +715,7 @@ runClashTest t3105Env = defaultMain
       , clashTestGroup "DEC"
         [ outputTest "ClockPerAlternative" def{hdlTargets=[Verilog]}
         , outputTest "PowerOfTwo" def{hdlTargets=[Verilog]}
+        , outputTest "RecursiveLetOnce" def{hdlTargets=[Verilog]}
         , outputTest "SharedName" def{hdlTargets=[Verilog]}
         , outputTest "SubjectOutsideMap" def{hdlTargets=[Verilog]}
         , outputTest "WordAndSizedInt" def{hdlTargets=[Verilog]}
