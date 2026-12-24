@@ -284,9 +284,9 @@ mkArgument bbName bndr declType nArg e = do
         (Case scrut ty' [alt],[],_) -> do
           (projection,decls) <- mkProjection declType False (NetlistId bndr ty) scrut ty' alt
           return ((projection,hwTy,False),decls)
-        (Let _bnds _term, [], _ticks) -> do
-          (exprN, letDecls) <- mkExpr False declType (NetlistId bndr ty) e
-          return ((exprN,hwTy,False),letDecls)
+        (appF, [], _ticks) | isCaseOrLet appF -> do
+          (exprN, decls) <- mkExpr False declType (NetlistId bndr ty) e
+          return ((exprN,hwTy,False),decls)
         _ -> do
           let errMsg = [I.i|
             Forced to evaluate unexpected function argument:
@@ -299,6 +299,11 @@ mkArgument bbName bndr declType nArg e = do
           return ((Identifier (error ($(curLoc) ++ errMsg)) Nothing, hwTy, False), [])
 
     return ((e',t,l),d)
+ where
+  isCaseOrLet = \case
+    Case {} -> True
+    Let {} -> True
+    _ -> False
 
 -- | Extract a compiled primitive from a guarded primitive. Emit a warning if
 -- the guard wants to, or fail entirely.
