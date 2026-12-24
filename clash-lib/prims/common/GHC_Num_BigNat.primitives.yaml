@@ -1,0 +1,5 @@
+- Primitive:
+    name: ["GHC.Num.BigNat.bigNatCompare", "GHC.Internal.Bignum.BigNat.bigNatCompare"]
+    comment: Evaluated by a rule of the evaluator, instead of by its definition
+    primType: Function
+    workInfo: Never

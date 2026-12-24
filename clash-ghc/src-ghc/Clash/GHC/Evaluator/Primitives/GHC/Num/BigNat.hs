@@ -12,6 +12,7 @@
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE ViewPatterns #-}
 
 module Clash.GHC.Evaluator.Primitives.GHC.Num.BigNat
   ( primitives
@@ -19,12 +20,15 @@ module Clash.GHC.Evaluator.Primitives.GHC.Num.BigNat
 
 import qualified Data.Primitive.ByteArray as BA
 import           Data.Text           (Text)
-import           GHC.Num.BigNat      (bigNatEq#)
+import           GHC.Num.BigNat      (bigNatCompare, bigNatEq#)
 import GHC.Num.Integer (Integer (..))
 
 import           Clash.Core.Evaluator.Types
 import           Clash.Core.Literal  (Literal (..))
 import Clash.Core.Term (Term (..))
+import Clash.Core.TyCon (tyConDataCons)
+import Clash.Core.Type (TypeView (..), splitFunForallTy, tyView)
+import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Util (textNameLit)
 
 import Clash.GHC.Evaluator.Primitive.Util
@@ -36,6 +40,19 @@ primitives =
         | [ Lit (ByteArrayLiteral (BA.ByteArray i))
           , Lit (ByteArrayLiteral (BA.ByteArray j))] <- args
         -> reduce (Literal (IntLiteral (IS (bigNatEq# i j))))
+      _ -> Nothing
+
+  , primStepEntry $(textNameLit 'GHC.Num.BigNat.bigNatCompare) $ \case
+      PrimStepContext{..}
+        | [ Lit (ByteArrayLiteral (BA.ByteArray i))
+          , Lit (ByteArrayLiteral (BA.ByteArray j))] <- args
+        , (_, tyView -> TyConApp orderingTcNm []) <- splitFunForallTy ty
+        , Just orderingTc <- UniqMap.lookup orderingTcNm tcm
+        , [ltDc, eqDc, gtDc] <- tyConDataCons orderingTc
+        -> reduce . Data $ case bigNatCompare i j of
+             LT -> ltDc
+             EQ -> eqDc
+             GT -> gtDc
       _ -> Nothing
 
   ]

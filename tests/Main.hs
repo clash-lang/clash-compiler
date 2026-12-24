@@ -1027,7 +1027,8 @@ runClashTest t3105Env = defaultMain
           , outputTest "SeparatedProduct" def{hdlTargets=[Verilog], clashFlags=["-O0"]}
           ]
       , clashTestGroup "Numbers"
-        [ runTest "BitInteger" def
+        [ runTest "BigConstantCompare" def
+        , runTest "BitInteger" def
         , runTest "BitReverse" def
         , runTest "BitsTB" def { buildTargets = BuildSpecific [ "bitsTB1"
                                                               , "bitsTB2"
