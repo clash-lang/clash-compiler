@@ -43,6 +43,7 @@ module Clash.Normalize.Transformations.DEC
 
 import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
+import Control.Monad.Extra (andM)
 import Data.Bifunctor (first, second)
 import Data.Bits ((.&.), complement)
 import Data.Coerce (coerce)
@@ -98,8 +99,9 @@ import Clash.Rewrite.Combinators (bottomupR)
 import Clash.Rewrite.StrategyDSL (Transformation, onCase, toTransformation)
 import Clash.Rewrite.StrategyDSL.TH (asRewriteQ)
 import Clash.Rewrite.Types
-import Clash.Rewrite.Util (changed, isFromInt, isUntranslatableType)
-import Clash.Rewrite.WorkFree (isConstant)
+import Clash.Rewrite.Util
+  (changed, isFromInt, isUntranslatable, isUntranslatableType)
+import Clash.Rewrite.WorkFree (isConstant, isWorkFree)
 import Clash.Util (MonadUnique, curLoc)
 import Clash.Util.Supply (splitSupply)
 
@@ -163,13 +165,29 @@ disjointExpressionConsolidation =
 disjointExpressionConsolidationWorker
   :: HasCallStack
   => TransformContext -> Term -> Term -> Type -> [Alt] -> NormalizeSession Term
-disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _ty _alts@(_:_:_) = do
+disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e scrut altsTy alts@(_:_:_) = do
     -- Collect all (the applications of) global binders (and certain primitives)
     -- that would be interesting to share out of the case-alternatives.
     (_,isCollected,collected) <- collectGlobals isCtx [] [] e
     tcm <- Lens.view tcCache
     -- Lift those that are used at most once in every (nested) branch.
-    liftDisjoint tcm isCollected (filter (canLift tcm) collected)
+    let disJoint = filter (canLift tcm) collected
+    bndrs <- Lens.use bindings
+    -- Every case-expression that selects an argument gets a copy of the subject.
+    -- If the argument is a function, that copy can end up in a place that is
+    -- built more than once, e.g. for every element of a `map`. So bind a subject
+    -- that does work first, after which DEC is applied again.
+    bindScrut <- andM
+      [ pure (not (null disJoint))
+      , not <$> isWorkFree workFreeBinders tcm bndrs scrut
+      , not <$> isUntranslatable False scrut ]
+    if bindScrut
+      then do
+        let scrutTy = inferCoreTypeOf tcm scrut
+        scrutId <- mkInternalVar isCollected "case_scrut" scrutTy
+        changed (Let (NonRec scrutId scrut) (Case (Var scrutId) altsTy alts))
+      else
+        liftDisjoint tcm isCollected disJoint
   where
     liftDisjoint tcm isCollected disJoint =
       if null disJoint
