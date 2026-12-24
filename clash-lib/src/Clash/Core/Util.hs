@@ -399,6 +399,25 @@ isSignalType tcm ty = go HashSet.empty ty
 
     go _ _ = False
 
+-- | Determines whether a type contains a function, as a type argument or as a
+-- field of one of its constructors. Filling in the type variables doesn't make
+-- such a type representable. A function that is only a phantom type argument,
+-- as in @Proxy (a -> b)@, counts too.
+hasFunction :: TyConMap -> Type -> Bool
+hasFunction tcm = go HashSet.empty
+ where
+  go seen ty = case tyView ty of
+    FunTy _ _ -> True
+    TyConApp tcNm args ->
+      any (go seen) args ||
+      -- Do not follow recursive types
+      (not (tcNm `HashSet.member` seen) &&
+       any (go (HashSet.insert tcNm seen)) (fieldTypes tcNm))
+    OtherType _ -> isPolyFunTy ty
+
+  fieldTypes tcNm =
+    concatMap dcArgTys (maybe [] tyConDataCons (UniqMap.lookup tcNm tcm))
+
 -- | Determines whether given type is an (alias of en) Enable line.
 isEnable
   :: TyConMap

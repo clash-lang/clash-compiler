@@ -955,6 +955,9 @@ runClashTest t3105Env = defaultMain
         , outputTest "T3637_WorkInCaseAlternatives" def{hdlTargets=[Verilog]}
         , runTest "T3638_PrimitiveAsArgument" def
         , outputTest "T3638_PrimitiveAsArgument" def{hdlTargets=[Verilog]}
+        , outputTest "T3640_HiddenStateRegister" def{hdlTargets=[Verilog], hdlSim=[]}
+        , outputTest "T3640_HiddenStateRegisterChain" def{hdlTargets=[Verilog], hdlSim=[]}
+        , outputTest "T3640_HiddenStateRegisterRankN" def{hdlTargets=[Verilog], hdlSim=[]}
         , runTest "T3642_UnusedUndefinedArgument" def
         , runTest "T3645_VScanToNil" def
         , runTest "T3646_VSelectLast" def

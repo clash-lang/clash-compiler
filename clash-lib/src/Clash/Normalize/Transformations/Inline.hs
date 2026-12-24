@@ -44,7 +44,7 @@ module Clash.Normalize.Transformations.Inline
 import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad ((>=>))
-import Control.Monad.Extra (anyM)
+import Control.Monad.Extra (andM, anyM, orM)
 import Control.Monad.Trans.Maybe (MaybeT(..))
 import Control.Monad.Writer (lift,listen)
 import Data.Default (Default(..))
@@ -78,7 +78,7 @@ import Clash.Core.Term
 import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
 import Clash.Core.Type
   (TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
-import Clash.Core.Util (isSignalType, primUCo, renameIds)
+import Clash.Core.Util (hasFunction, isSignalType, primUCo, renameIds)
 import Clash.Core.Var (Id, Var(..), isGlobalId, isLocalId)
 import Clash.Core.VarEnv
   ( InScopeSet, VarEnv, VarSet, elemUniqInScopeSet, elemVarEnv, elemVarSet
@@ -96,11 +96,11 @@ import Clash.Rewrite.StrategyDSL
 import Clash.Rewrite.Types
   ( TransformContext(..), bindings, curFun, tcCache, topEntities
   , inlineConstantLimit, inlineFunctionLimit, inlineLimit
-  , inlineWFCacheLimit, primitives)
+  , inlineWFCacheLimit, primitives, workFreeBinders)
 import Clash.Rewrite.Util
   ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
   , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
-import Clash.Rewrite.WorkFree (isWorkFreeIsh)
+import Clash.Rewrite.WorkFree (isWorkFree, isWorkFreeIsh)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Normalize.Util
   ( addNewInline, alreadyInlined, isRecursiveBndr, mkInlineTick
@@ -698,7 +698,18 @@ inlineOrLiftNonRepWorker ctx eLet bind body =
     bodyFreeOccs = countFreeOccurances body
 
     nonRepTest :: (Id, Term) -> NormalizeSession Bool
-    nonRepTest (Id {varType = ty}, _) = isUntranslatableType False ty
+    nonRepTest (Id {varType = ty}, e) = do
+      tcm <- Lens.view tcCache
+      bndrs <- Lens.use bindings
+      andM
+        [ isUntranslatableType False ty
+          -- A type variable that isn't filled in yet makes a type untranslatable
+          -- too. Don't copy any work in that case.
+        , orM
+          [ pure (isClosed ty || hasFunction tcm ty)
+          , isWorkFree workFreeBinders tcm bndrs e
+          ]
+        ]
     nonRepTest _ = return False
 
     inlineTest :: Term -> (Id, Term) -> Bool
