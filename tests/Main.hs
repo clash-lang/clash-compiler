@@ -903,6 +903,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3613c" def
         , runTest "T3624_OperationInWiderExpression" def
         , runTest "T3625_SignedMinBoundLiteral" def
+        , runTest "T3627_ExpWidth" def
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only
