@@ -122,6 +122,7 @@ import GHC.Core.Type
   (tyConAppFunTy_maybe, mkFamilyTyConApp, splitAppTy_maybe, anyFreeVarsOfType)
 import GHC.Core.Type (mkTvSubstPrs, substTy, coreView)
 import GHC.Core.TyCo.Rep (Coercion (..), TyLit (..), Type (..), scaledThing, mkTyVarTy)
+import GHC.Core.Utils (stripTicksTopE)
 import GHC.Types.Unique (Uniquable (..), Unique, getKey, hasKey)
 import GHC.Types.Var
   (Id, TyVar, Var, VarBndr (..), idDetails, isTyVar, varName, varType,
@@ -578,6 +579,19 @@ coreToTerm primMap unlocs = term
         go $(namePat 'Clash.Annotations.SynthesisAttributes.annotateReg) args
           | [ Type nTy, _domTy, _aTy, attrs, x] <- args
           = C.Tick <$> (C.Attributes <$> coreToType nTy <*> term attrs) <*> term x
+        go $(namePat 'Clash.Sized.Internal.BitVector.xToBV) args
+          -- GHC turns @pack# (f x)@ into @case f x of {}@ if @f@ never returns. We
+          -- don't know whether @f@ throws an XException, but can assume it does: for
+          -- any other exception Haskell has no result, so any HDL will do.
+          --
+          -- XXX: This is really an issue in 'ghcPrimUnwind'. It makes a primitive
+          --      undefined if one of its arguments is, which loses the defined
+          --      bits of the other arguments.
+          | [_nTy, _kn, stripTicksTopE (const True) -> Case _ _ ty []] <- args
+          , App xToBV _ <- e
+          = do
+            ty' <- coreToType ty
+            C.App <$> term xToBV <*> pure (C.TyApp (C.Prim C.undefinedX) ty')
         go nm args
           | Just n <- parseBundle "bundle" nm
             -- length args = domain tyvar + signal arg + number of type vars

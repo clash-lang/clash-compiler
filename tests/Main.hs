@@ -929,6 +929,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3646_VSelectLast" def
         , runTest "T3647_ManyDefinedConstantSubject" def
             { clashFlags=["-fclash-aggressive-x-optimization"] }
+        , runTest "T3650_PackUndefinedCall" def
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only
