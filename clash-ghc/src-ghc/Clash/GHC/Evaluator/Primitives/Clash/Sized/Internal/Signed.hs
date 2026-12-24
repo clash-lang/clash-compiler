@@ -139,14 +139,14 @@ primitives =
   , primStepEntry $(textNameLit 'Clash.Sized.Internal.Signed.minBound#) $ \case
       PrimStepContext{..}
         | Just (litTy,mb) <- extractKnownNat tcm tys
-        -> let minB = negate (2 ^ (mb - 1))
+        -> let minB = if mb == 0 then 0 else negate (2 ^ (mb - 1))
            in  reduce (mkSignedLit ty litTy mb minB)
       _ -> Nothing
 
   , primStepEntry $(textNameLit 'Clash.Sized.Internal.Signed.maxBound#) $ \case
       PrimStepContext{..}
         | Just (litTy,mb) <- extractKnownNat tcm tys
-        -> let maxB = (2 ^ (mb - 1)) - 1
+        -> let maxB = if mb == 0 then 0 else (2 ^ (mb - 1)) - 1
            in reduce (mkSignedLit ty litTy mb maxB)
       _ -> Nothing
 
@@ -346,7 +346,8 @@ primitives =
         , Right mInt <- runExcept (tyNatSize tcm mTy)
         , Right nInt <- runExcept (tyNatSize tcm nTy)
         , [i] <- signedLiterals' args
-        -> let val | nInt <= mInt = extended
+        -> let val | mInt == 0    = 0
+                   | nInt <= mInt = extended
                    | otherwise    = truncated
                extended  = i
                mask      = 1 `shiftL` fromInteger (mInt - 1)

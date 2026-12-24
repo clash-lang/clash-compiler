@@ -1092,6 +1092,7 @@ runClashTest t3105Env = defaultMain
         , runTest "ShiftRotateNegative" def{hdlTargets=[VHDL]}
         , runTest "SignedProjectionTB" def
         , runTest "SignedZero" def
+        , runTest "SignedZeroConstants" def
         , runTest "Signum" def
         ,
           -- vivado segfaults
