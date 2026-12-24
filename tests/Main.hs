@@ -1256,6 +1256,7 @@ runClashTest t3105Env = defaultMain
         , runTest "EtaReducedContinuation" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "ZeroWidthInput" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "PutChar" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "DebugInfo" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog], clashFlags=["-g"]}
         ]
       , clashTestGroup "SynthesisAttributes"
         [ outputTest "Annotate" def{hdlTargets=[VHDL]}

@@ -76,7 +76,7 @@ import           Clash.Core.Subst              (deShadowTerm, extendIdSubst, mkS
 import           Clash.Core.Term               as C
   (Bind (..), IsMultiPrim (..), PrimInfo (..), Term (..), WorkInfo (..),
    bindToList, collectArgs, collectArgsTicks, collectBndrs, mkApps,
-   mkTyApps, PrimUnfolding(..))
+   mkTyApps, PrimUnfolding(..), stripAllTicks)
 import           Clash.Core.TermInfo
 import           Clash.Core.Type               as C
   (Type (..), ConstTy (..), TypeView (..), mkFunTy, splitFunTys, tyView)
@@ -811,8 +811,11 @@ collectMealy
   -> [Term]
   -- ^ The arguments to 'mealyIO'
   -> NetlistMonad [Declaration]
-collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
-  let (lefts -> args0,res0) = collectBndrs mealyFun
+collectMealy dstNm dst tcm (kd:clk:mealyFun0:mealyInit0:mealyIn:_) = do
+  -- With @-g@ there are ticks around the lambdas and the actions
+  let mealyFun = stripAllTicks mealyFun0
+      mealyInit = stripAllTicks mealyInit0
+      (lefts -> args0,res0) = collectBndrs mealyFun
   bsN <- case res0 of
     Let bsU _ -> sortSequentialBindings (bindToList bsU)
     _ -> pure []
