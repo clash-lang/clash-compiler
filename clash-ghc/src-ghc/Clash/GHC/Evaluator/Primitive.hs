@@ -113,6 +113,7 @@ ghcPrimUnwind tcm p tys vs v [e] m0
                        , showt '(GHC.Classes.&&)
                        , showt '(GHC.Classes.||)
                        , showt 'BitVector.xToBV
+                       , showt 'Clash.Sized.Vector.zipWith
                        , "Clash.Sized.Vector.imap_go"
                        ]
   = if isUndefinedPrimVal v then
