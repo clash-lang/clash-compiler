@@ -72,7 +72,7 @@ import           Clash.Core.Type
   (Type (..), coreView1, splitFunForallTy, splitCoreFunForallTy)
 import           Clash.Core.TyCon                 (TyConMap)
 import           Clash.Core.TysPrim               (integerPrimTy, naturalPrimTy)
-import           Clash.Core.Util                  (shouldSplit, splitShouldSplit)
+import           Clash.Core.Util                  (hasReg, shouldSplit, splitShouldSplit)
 import           Clash.Core.Var                   (Id, Var (..), isGlobalId)
 import           Clash.Core.VarEnv
   (VarEnv, emptyInScopeSet, emptyVarEnv, extendInScopeSetList, extendVarEnv,
@@ -511,6 +511,19 @@ mkSelection declType bndr scrut altTy alts0 tickDecls = do
   ite <- Lens.use backEndITE
   altHTy <- unsafeCoreTypeToHWTypeM' $(curLoc) altTy
   let e = Case scrut altTy (NE.toList alts0)
+  case declType of
+    Sequential | hasReg tcm altTy ->
+      throw (ClashException sp ($(curLoc) ++ "\n" ++ [I.i|
+        Can't select a register, or a value that contains one, at run time:
+
+          #{showPpr e}
+
+        A register is translated to a variable, and selecting one copies its value,
+        so writes would be lost. This is also an error if the function only reads
+        from it. Read from or write to the registers in the alternatives instead, or
+        select only the other parts of the value.
+      |]) Nothing)
+    _ -> pure ()
   case iteAlts scrutHTy alts0 of
     Just (altT,altF)
       | ite

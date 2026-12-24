@@ -398,6 +398,20 @@ runClashTest t3105Env = defaultMain
           , expectClashFail=Just (def, "Couldn't instantiate blackbox for Clash.Signal.Internal.register#")
           }
         ]
+      , clashTestGroup "SimIO"
+        [ runTest "SelectRegister" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Can't select a register, or a value that contains one, at run time")
+          }
+        , runTest "SelectState" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Can't select a register, or a value that contains one, at run time")
+          }
+        , runTest "SelectSum" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Can't select a register, or a value that contains one, at run time")
+          }
+        ]
       , clashTestGroup "SynthesisAttributes"
         [ runTest "ProductInArgs" def{
             hdlTargets=[VHDL]

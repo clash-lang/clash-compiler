@@ -716,6 +716,22 @@ splitTy (TyConApp tcNm0 _)
                          ]
 splitTy _ = False
 
+-- | Whether a value of a type can contain a @Reg@. An action can't: it may create
+-- one.
+hasReg :: TyConMap -> Type -> Bool
+hasReg tcm = go []
+ where
+  go seen ty = case tyView (coreView tcm ty) of
+    TyConApp tcNm tys
+      | nameOcc tcNm == "Clash.Explicit.SimIO.SimIO" -> False
+      | nameOcc tcNm == "Clash.Explicit.SimIO.Reg" -> True
+      | any (go seen) tys -> True
+      -- Don't look at the fields of a recursive type more than once
+      | tcNm `notElem` seen
+      , Just tc <- UniqMap.lookup tcNm tcm
+      -> any (go (tcNm:seen)) (concatMap (`substArgTys` tys) (tyConDataCons tc))
+    _ -> False
+
 -- | Potentially split apart a list of function argument types. e.g. given:
 --
 -- > [Int,(Clock,(Reset,Bool)),Char]
