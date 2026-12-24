@@ -913,6 +913,7 @@ runClashTest t3105Env = defaultMain
             { hdlTargets=[Verilog, SystemVerilog]
             , clashFlags=["-fclash-force-undefined1"]
             }
+        , runTest "T3636_EvaluatorShadowedLet" def
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only

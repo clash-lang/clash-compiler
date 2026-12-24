@@ -52,13 +52,14 @@ import           Data.Binary                 (encode)
 import qualified Data.ByteString             as BS
 import qualified Data.ByteString.Lazy        as BL
 
+import           GHC.Exts                    (Any)
 import           GHC.Types.Basic             (InlineSpec (..))
 
 import           Clash.Core.DataCon          (DataCon (..))
 import           Clash.Core.Evaluator.Types  (PureHeap, whnf')
 import           Clash.Core.FreeVars
   (freeLocalVars, termFreeVars', freeLocalIds, globalIdOccursIn)
-import           Clash.Core.HasFreeVars      (elemFreeVars, notElemFreeVars)
+import           Clash.Core.HasFreeVars      (disjointFreeVars, elemFreeVars, notElemFreeVars)
 import           Clash.Core.HasType
 import           Clash.Core.Name
 import           Clash.Core.Pretty           (showPpr)
@@ -73,7 +74,8 @@ import           Clash.Core.VarEnv
   (InScopeSet, extendInScopeSet, extendInScopeSetList, mkInScopeSet, notElemInScopeSet,
    uniqAway, uniqAway', mapVarEnv, unitVarSet, emptyVarEnv,
    mkVarEnv, eltsVarSet, elemVarEnv, lookupVarEnv, extendVarEnv, elemVarSet,
-   differenceVarEnv)
+   VarSet, delVarEnvList, differenceVarEnv, emptyVarSet, extendVarEnvList, extendVarSet,
+   mkVarSet, nullVarEnv)
 import           Clash.Data.UniqMap (UniqMap)
 import qualified Clash.Data.UniqMap as UniqMap
 import           Clash.Debug
@@ -861,19 +863,40 @@ whnfRW isSubj ctx@(TransformContext is0 hist) e rw = do
   let (ids1,ids2) = splitSupply ids
   uniqSupply Lens..= ids2
   gh <- Lens.use globalHeap
-  let lh = localBinders mempty hist
+  let lh = visibleLetBindings hist
 
   case whnf' eval bndrs lh tcm gh ids1 is0 isSubj e of
     (!gh1,ph,v) -> do
       globalHeap Lens..= gh1
       bindPureHeap tcm (ph `differenceVarEnv` lh) rw ctx v
- where
-  localBinders acc [] = acc
-  localBinders !acc (h:hs) = case h of
-    LetBody ls -> localBinders (acc <> mkVarEnv ls) hs
-    _ -> localBinders acc hs
-
 {-# SCC whnfRW #-}
+
+-- | The let-bindings in a context that mean the same at the position the context
+-- describes. A binding is left out if a binder further inwards shadows it, or
+-- shadows one of its free variables.
+visibleLetBindings :: Context -> PureHeap
+visibleLetBindings = fst . List.foldr enter (emptyVarEnv, emptyVarSet)
+ where
+  -- Called from the outermost to the innermost part of the context, with the
+  -- visible let-bindings and all variables that are bound so far.
+  enter :: CoreContext -> (PureHeap, VarSet) -> (PureHeap, VarSet)
+  enter ctx (heap, bound) = case ctx of
+    LamBody i       -> bind [coerce i] []
+    TyLamBody tv    -> bind [coerce tv] []
+    CaseAlt pat     -> bind (patVars pat) []
+    LetBinding _ is -> bind (coerce is) []
+    LetBody bs      -> bind (map (coerce . fst) bs) bs
+    _               -> (heap, bound)
+   where
+    bind :: [Var Any] -> [LetBinding] -> (PureHeap, VarSet)
+    bind vs bs = (extendVarEnvList (hide vs) bs, List.foldl' extendVarSet bound vs)
+
+    hide vs
+      | nullVarEnv heap = heap
+      | shadowed@(_:_) <- filter (`elemVarSet` bound) vs
+      = UniqMap.filter (disjointFreeVars (mkVarSet shadowed))
+                       (delVarEnvList heap shadowed)
+      | otherwise = heap
 
 -- | Binds variables on the PureHeap over the result of the rewrite
 --
