@@ -9,7 +9,7 @@
 
 module Clash.Primitives.Sized.BitVector (indexBitVectorCV) where
 
-import Clash.Netlist.BlackBox (isLiteral)
+import Clash.Netlist.BlackBox (isIntLiteral)
 import Clash.Netlist.BlackBox.Parser (runParse)
 import Clash.Netlist.BlackBox.Types
   ( BlackBoxFunction
@@ -31,7 +31,7 @@ indexBitVectorCV _isD _primName args _ty =
   -- require a literal argument when that branch is not selected.
   template
     | [_nTy, _kn, _bv, Left ix] <- args
-    , isLiteral ix
+    , isIntLiteral ix
     = "~VAR[bv][1][~LIT[2]]"
     | otherwise
     = "~VAR[bv][1][~ARG[2]]"

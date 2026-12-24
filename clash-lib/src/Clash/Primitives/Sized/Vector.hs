@@ -35,7 +35,7 @@ import           Clash.Backend
 import           Clash.Core.TermInfo                (isVar)
 import           Clash.Core.Type
   (Type(LitTy), LitTy(NumTy), coreView)
-import           Clash.Netlist.BlackBox             (isLiteral)
+import           Clash.Netlist.BlackBox             (isIntLiteral)
 import           Clash.Netlist.BlackBox.Util        (renderElem)
 import           Clash.Netlist.BlackBox.Parser      (runParse)
 import           Clash.Netlist.BlackBox.Types
@@ -246,9 +246,9 @@ indexIntVerilog _isD _primName args _ty = return bb
   meta bbKi = emptyBlackBoxMeta{bbKind=bbKi}
 
   bb = case args of
-    [_nTy,_aTy,_kn,Left v,Left ix] | isLiteral ix && isVar v ->
+    [_nTy,_aTy,_kn,Left v,Left ix] | isIntLiteral ix && isVar v ->
       Right (meta TExpr, BBFunction "Clash.Primitives.Sized.Vector.indexIntVerilogTF" 0 indexIntVerilogTF)
-    [_nTy,_aTy,_kn,_v,Left ix] | isLiteral ix ->
+    [_nTy,_aTy,_kn,_v,Left ix] | isIntLiteral ix ->
       case runParse bbTextLitIx of
         Success t -> Right (meta TDecl, BBTemplate t)
         _         -> Left "internal error: parse fail"

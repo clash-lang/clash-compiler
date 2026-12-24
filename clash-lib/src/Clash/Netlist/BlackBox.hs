@@ -31,6 +31,7 @@ module Clash.Netlist.BlackBox
     , mkPrimitive
     , prepareBlackBox
     , isLiteral
+    , isIntLiteral
     ) where
 
 import           Control.Exception             (throw)
@@ -55,6 +56,7 @@ import qualified Data.Text.Lazy                as Text
 import           Data.Text                     (unpack)
 import qualified Data.Text                     as TextS
 import           Data.Text.Extra
+import           GHC.Exts                      (Int(..))
 import           GHC.Num.Integer               (Integer(..))
 import           GHC.Num.Natural               (Natural(..))
 import qualified GHC.Prim
@@ -240,6 +242,15 @@ isLiteral e = case collectArgs e of
   (Prim _, args) -> all (either isLiteral (const True)) args
   (C.Literal _,_)  -> True
   _                -> False
+
+-- | Determine if a term is a number that a template can use with @~LIT@. Unlike
+-- 'isLiteral', this doesn't hold for primitives applied to literals.
+isIntLiteral :: Term -> Bool
+isIntLiteral e = case collectArgs e of
+  (C.Literal _, []) -> True
+  (Data _, [Left (C.Literal _)]) -> True
+  (Prim p, [Left (C.Literal _)]) -> primName p == showt 'I#
+  _ -> False
 
 
 mkArgument
