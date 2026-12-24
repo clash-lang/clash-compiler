@@ -50,7 +50,6 @@ import qualified Control.Lens as Lens
 import qualified Control.Monad.Writer as Writer
 import qualified Data.Monoid as Monoid
 import Data.Bifunctor (second)
-import Data.Coerce (coerce)
 import qualified Data.Either as Either
 import qualified Data.List as List
 import qualified Data.List.Extra as List
@@ -80,7 +79,7 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst
 import Clash.Core.Term
   ( Alt, Pat(..), PrimInfo(..), Term(..), collectArgs, collectArgsTicks
-  , collectTicks, mkApps, mkTicks, patIds, stripTicks, Bind(..))
+  , collectTicks, mkApps, mkTicks, patVars, stripTicks, Bind(..))
 import Clash.Core.TyCon (TyConMap, tyConDataCons)
 import Clash.Core.Type
   (LitTy(..), Type(..), TypeView(..), coreView, coreView1, tyView)
@@ -773,16 +772,15 @@ caseOneAlt e@(Case _ _ [(pat,altE)]) =
   case pat of
     DefaultPat -> changed altE
     LitPat _ -> changed altE
-    DataPat _ tvs xs
-      | (coerce tvs ++ coerce xs) `localVarsDoNotOccurIn` altE
+    DataPat {}
+      | patVars pat `localVarsDoNotOccurIn` altE
       -> changed altE
       | otherwise
       -> return e
 
 caseOneAlt (Case _ _ ((pat,alt):alts@(_:_)))
   | all ((== alt) . snd) alts
-  , (tvs,xs) <- patIds pat
-  , (coerce tvs ++ coerce xs) `localVarsDoNotOccurIn` alt
+  , concatMap patVars (pat : map fst alts) `localVarsDoNotOccurIn` alt
   = changed alt
 
 caseOneAlt e = return e

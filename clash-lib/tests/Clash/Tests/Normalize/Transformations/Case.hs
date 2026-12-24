@@ -18,7 +18,7 @@ import Test.Tasty.HUnit
 import Clash.Core.DataCon (DataCon)
 import Clash.Core.Name (NameSort (User))
 import Clash.Core.Term (Bind (..), Pat (..), Term (..), mkApps)
-import Clash.Core.Type (Type)
+import Clash.Core.Type (Type, mkFunTy)
 import Clash.Core.Var (Id)
 import Clash.Normalize.Transformations.Case (caseCase, caseCon, caseLet)
 import Clash.Normalize.Types (NormRewrite)
@@ -114,12 +114,35 @@ caseLetCaptureExpected =
   x = intId User "x" 2
   x1 = intId User "x" 3
 
+-- | @case f x of {_ -> x; MkT x -> x}@, where the first @x@ is free, and the
+-- second one is bound by the pattern. 'caseCon' must not see the alternatives
+-- as equal.
+caseConEqualAlternatives :: IO Term
+caseConEqualAlternatives =
+  runSingleTransformation def def (inScopeOf [f, x]) caseConR
+    caseConEqualAlternativesTerm
+ where
+  f = localId User "f" 1 (mkFunTy intTy tTy)
+  x = intId User "x" 2
+
+-- | See 'caseConEqualAlternatives'
+caseConEqualAlternativesTerm :: Term
+caseConEqualAlternativesTerm =
+  Case (App (Var f) (Var x)) intTy
+    [(DefaultPat, Var x), (DataPat mkT [] [x], Var x)]
+ where
+  f = localId User "f" 1 (mkFunTy intTy tTy)
+  x = intId User "x" 2
+
 tests :: TestTree
 tests =
   testGroup
     "Clash.Tests.Normalize.Transformations.Case"
     [ testCase "caseCon keeps free variables shadowed by the pattern (#1040)" $
         caseConShadowedFreeVar >>= assertStructurallyEqual (Var aOuter)
+
+    , testCase "caseCon distinguishes free variables from pattern variables" $
+        caseConEqualAlternatives >>= assertAlphaEq caseConEqualAlternativesTerm
 
     -- 'caseCase' pushed the outer case-expression into the alternatives of
     -- the inner one, without renaming the binders of the inner alternatives.
