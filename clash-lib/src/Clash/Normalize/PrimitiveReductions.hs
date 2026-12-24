@@ -479,7 +479,7 @@ reduceMap mapPrimInfo n argElTy resElTy argRep fun arg0 (TransformContext is0 _)
       , nameOcc vecTcNm == showt ''Vec
       , [nilCon,consCon] <- tyConDataCons vecTc
       = if n == 0 then
-          mkVecNil nilCon argElTy
+          mkVecNil nilCon resElTy
         else
           let
             nPredTy = Right (LitTy (NumTy (n - 1)))

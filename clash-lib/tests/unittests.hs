@@ -20,6 +20,7 @@ import qualified Clash.Tests.Normalize.Transformations.Case
 import qualified Clash.Tests.Normalize.Transformations.DEC
 import qualified Clash.Tests.Normalize.Transformations.Inline
 import qualified Clash.Tests.Normalize.Transformations.Letrec
+import qualified Clash.Tests.Normalize.Transformations.Reduce
 import qualified Clash.Tests.Normalize.Transformations.Specialize
 import qualified Clash.Tests.Normalize.Transformations.XOptimize
 import qualified Clash.Tests.Normalize.Util
@@ -56,6 +57,7 @@ tests = testGroup "Unittests"
   , Clash.Tests.Normalize.Transformations.DEC.tests
   , Clash.Tests.Normalize.Transformations.Inline.tests
   , Clash.Tests.Normalize.Transformations.Letrec.tests
+  , Clash.Tests.Normalize.Transformations.Reduce.tests
   , Clash.Tests.Normalize.Transformations.Specialize.tests
   , Clash.Tests.Normalize.Transformations.XOptimize.tests
   , Clash.Tests.Normalize.Util.tests
