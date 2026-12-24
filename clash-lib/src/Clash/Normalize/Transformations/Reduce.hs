@@ -24,6 +24,7 @@ module Clash.Normalize.Transformations.Reduce
   ) where
 
 import qualified Control.Lens as Lens
+import qualified Control.Monad as Monad
 import Control.Monad.Trans.Except (runExcept)
 import qualified Data.Either as Either
 import Data.HashMap.Strict (HashMap)
@@ -34,21 +35,26 @@ import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import GHC.Stack (HasCallStack)
 
+import Clash.Core.DataCon (DataCon(..))
 import Clash.Core.FreeVars (typeFreeVars)
 import Clash.Core.HasType
+import Clash.Core.Literal (Literal(..))
 import Clash.Core.Name (nameOcc)
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst (Subst, extendIdSubst, substTm)
 import Clash.Core.Term
-  ( CoreContext(..), LetBinding, PrimInfo(..), Term(..), TickInfo(..)
+  ( CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..), TickInfo(..)
   , WorkInfo(..), collectArgsTicks, mkApps, mkTicks, mkTmApps)
 import Clash.Core.TyCon (TyCon(..), TyConMap, tyConDataCons)
 import Clash.Core.Type
   (Type, TypeView(..), mkTyConApp, splitFunForallTy, tyView, coreView, normalizeType)
-import Clash.Core.Util (mkVec, shouldSplit, tyNatSize, mkInternalVar)
+import Clash.Core.Util
+  ( dataConInstArgTysE, mkInternalVar, mkVec, mkWildValBinder, shouldSplit
+  , tyNatSize)
 import Clash.Core.VarEnv (extendInScopeSet)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Normalize.PrimitiveReductions
+import Clash.Normalize.Transformations.Case (dataToTagNames)
 import Clash.Normalize.Transformations.Specialize (zeroWidthTypeElem)
 import Clash.Normalize.Types (NormalizeSession)
 import Clash.Normalize.Util (shouldReduce)
@@ -278,7 +284,8 @@ type ReducePrimHandler
 -- a handler whose guards do not apply returns 'originalTerm' unchanged, like
 -- the fall-through of the @case@ did.
 reducePrimImpls :: HashMap Text ReducePrimHandler
-reducePrimImpls = HashMap.fromList
+reducePrimImpls = HashMap.fromList $
+  [ (name, reduceDataToTagHandler) | name <- dataToTagNames ] ++
   [ ($(textNameLit 'Clash.Sized.Vector.zipWith), reduceZipWithHandler)
   , ($(textNameLit 'Clash.Sized.Vector.map), reduceMapHandler)
   , ($(textNameLit 'Clash.Sized.Vector.traverse#), reduceTraverseHandler)
@@ -306,6 +313,33 @@ reducePrimImpls = HashMap.fromList
   , ($(textNameLit 'Clash.Sized.Internal.BitVector.split#), reduceSplitHandler)
   , ($(textNameLit 'Clash.Sized.Internal.BitVector.eq#), reduceEqHandler)
   ]
+
+-- | Turn @dataToTag# x@ into a case-expression on @x@ if @x@ has no hardware
+-- representation. The transformations that remove such values only look at the
+-- subjects of case-expressions.
+reduceDataToTagHandler :: ReducePrimHandler
+reduceDataToTagHandler ReducePrimContext{..}
+  | [x] <- Either.lefts primArguments
+  , let xTy = coreView tyConMap (inferCoreTypeOf tyConMap x)
+  , TyConApp tcNm tyArgs <- tyView xTy
+  , Just (tyConDataCons -> dcs@(_:_)) <- UniqMap.lookup tcNm tyConMap
+  = do
+    nonRep <- isUntranslatableType_not_poly xTy
+    let fieldTysM = traverse (\dc -> dataConInstArgTysE is0 tyConMap dc tyArgs) dcs
+    case Monad.guard nonRep *> fieldTysM of
+      Just fieldTys -> do
+        alts <- Monad.zipWithM tagAlt dcs fieldTys
+        changed (mkTicks (Case x resultType alts) primTicks)
+      Nothing -> return originalTerm
+  | otherwise
+  = return originalTerm
+ where
+  is0 = tfInScope transformContext
+
+  tagAlt dc fieldTys = do
+    wilds <- mapM (mkWildValBinder is0) fieldTys
+    let tag = Literal (IntLiteral (toInteger (dcTag dc - 1)))
+    pure (DataPat dc (dcExtTyVars dc) wilds, tag)
 
 reduceZipWithHandler :: ReducePrimHandler
 reduceZipWithHandler ReducePrimContext{..}

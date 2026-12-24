@@ -527,6 +527,7 @@ runClashTest t3105Env = defaultMain
         , runTest "BangData" def{hdlSim=[]}
         , runTest "CaseOfErr" def{hdlTargets=[VHDL],hdlSim=[]}
         , runTest "Trace" def{hdlSim=[]}
+        , runTest "DerivedEqNonRepresentable" def
         , runTest "DivMod" def{hdlSim=[]}
         , runTest "DivZero" def
         , runTest "LambdaDrop" def{hdlSim=[]}
