@@ -84,7 +84,7 @@ normalizationSpec constantPropagationName =
     -- it can move the logic of the reset into the constructor application. The
     -- flattening stage then copies that logic to every use of the reset, see #3601.
     splitArgs  = topdown separateArguments !->
-                 repeatR (bottomup caseCon
+                 repeatR (bottomup (chain [caseCon, inlineSplitProduct])
                           >-> pass "nameArgs" 'nameArgsAfterAliases
                           >-> bindConst)
                  >-> letTL

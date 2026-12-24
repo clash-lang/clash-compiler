@@ -1013,6 +1013,7 @@ runClashTest t3105Env = defaultMain
           , outputTest "HDLContainsLoc" def{hdlSim=[], clashFlags=["-g"]}
           , outputTest "HDLNotContainsLoc" def{hdlSim=[]}
           , runTest "ClockInTuple" def
+          , outputTest "SeparatedProduct" def{hdlTargets=[Verilog], clashFlags=["-O0"]}
           ]
       , clashTestGroup "Numbers"
         [ runTest "BitInteger" def
