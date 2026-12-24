@@ -44,7 +44,7 @@ import           Data.Foldable                 (for_)
 import qualified Data.HashMap.Lazy             as HashMap
 import qualified Data.IntMap                   as IntMap
 import           Data.List.NonEmpty            (NonEmpty (..))
-import           Data.List                     (partition)
+import           Data.List                     (mapAccumL, partition)
 import           Data.List.Extra               (mapAccumLM)
 import           Data.Maybe                    (listToMaybe, fromMaybe)
 import           Data.Monoid                   (Ap(getAp))
@@ -71,11 +71,11 @@ import           Clash.Core.Name
   (Name (..), mkUnsafeSystemName)
 import qualified Clash.Netlist.Id              as Id
 import           Clash.Core.Pretty             (showPpr)
-import           Clash.Core.Subst              (extendIdSubst, mkSubst, substTm)
+import           Clash.Core.Subst              (deShadowTerm, extendIdSubst, mkSubst, substTm)
 import           Clash.Core.Term               as C
-  (IsMultiPrim (..), PrimInfo (..), Term (..), WorkInfo (..), collectArgs,
-   bindToList, collectArgsTicks, collectBndrs, mkApps, mkTyApps,
-   PrimUnfolding(..))
+  (Bind (..), IsMultiPrim (..), PrimInfo (..), Term (..), WorkInfo (..),
+   bindToList, collectArgs, collectArgsTicks, collectBndrs, mkApps,
+   mkTyApps, PrimUnfolding(..))
 import           Clash.Core.TermInfo
 import           Clash.Core.Type               as C
   (Type (..), ConstTy (..), TypeView (..), mkFunTy, splitFunTys, tyView)
@@ -593,42 +593,12 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
           | pNm == "Clash.Explicit.SimIO.bindSimIO#" ->
               assignResult =<< collectBindIO dst (lefts args)
 
-          | pNm == "Clash.Explicit.SimIO.apSimIO#" -> do
-              collectAppIO dst (lefts args) []
-
-          | pNm == "Clash.Explicit.SimIO.fmapSimIO#" -> do
-              resM <- resBndr1 True dst
-              case resM of
-                Just (_,dstNm,dstDecl) -> case lefts args of
-                  (fun0:arg0:_) -> do
-                    tcm <- Lens.view tcCache
-                    let arg1 = unSimIO tcm arg0
-                        fun1 = case fun0 of
-                          Lam b bE ->
-                            let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet fun0)
-                                subst = extendIdSubst (mkSubst is0) b arg1
-                            in  substTm "mkPrimitive.fmapSimIO" subst bE
-                          _ -> mkApps fun0 [Left arg1]
-                    (expr,bindDecls) <- mkExpr False Sequential dst fun1
-                    assn <- case expr of
-                              Noop -> pure []
-                              _ -> do declareUse (Proc Blocking) dstNm
-                                      assn <- procAssign Blocking dstNm expr
-                                      pure [assn]
-                    return (Identifier dstNm Nothing, dstDecl ++ bindDecls ++ assn)
-                  args1 -> error ("internal error: fmapSimIO# has insufficient arguments"
-                                  <> showPpr args1)
-                Nothing -> case lefts args of
-                  (_:arg0:_) -> do
-                    (_,bindDecls) <- mkExpr True Sequential dst arg0
-                    return (Noop, bindDecls)
-                  args1 -> error ("internal error: fmapSimIO# has insufficient arguments"
-                                  <> showPpr args1)
-
+          | pNm `elem` ["Clash.Explicit.SimIO.fmapSimIO#", "Clash.Explicit.SimIO.apSimIO#"] ->
+              assignResult =<< collectAppIO dst (mkApps (Prim pInfo) args)
 
           | pNm == "Clash.Explicit.SimIO.unSimIO#" ->
               case lefts args of
-                (arg:_) -> mkExpr False Sequential dst arg
+                (arg:_) -> assignResult =<< mkExpr False Sequential dst arg
                 _ -> error "internal error: insufficient arguments"
 
           | pNm == "Clash.Explicit.SimIO.pureSimIO#" ->
@@ -1030,19 +1000,42 @@ collectBindIO dst (m:Lam x q@e:_) = do
 
 collectBindIO _ es = error ("internal error:\n" ++ showPpr es)
 
--- | Collect the sequential declarations for 'appIO'
-collectAppIO :: NetlistId -> [Term] -> [Term] -> NetlistMonad (Expr,[Declaration])
-collectAppIO dst (fun1:arg1:_) rest = case collectArgs fun1 of
-  (Prim (PrimInfo "Clash.Explicit.SimIO.fmapSimIO#" _ _ _ _),(lefts -> (fun0:arg0:_))) -> do
+-- | Collect the sequential declarations for 'fmapSimIO#' and 'apSimIO#'
+collectAppIO :: NetlistId -> Term -> NetlistMonad (Expr,[Declaration])
+collectAppIO dst = go []
+ where
+  go actions e = case collectArgs e of
+    (Prim p, lefts -> args)
+      | primName p == "Clash.Explicit.SimIO.fmapSimIO#"
+      , (fun:action:_) <- args
+      -> applyToResults fun (action:actions)
+      | primName p == "Clash.Explicit.SimIO.apSimIO#"
+      , (e1:action:_) <- args
+      -> go (action:actions) e1
+      | primName p == "Clash.Explicit.SimIO.pureSimIO#"
+      , (fun:_) <- args
+      -> applyToResults fun actions
+    _ -> error ("internal error:\n" ++ showPpr e)
+
+  -- Every result is bound to a variable, such that all actions are executed
+  -- once and in order, no matter how the function uses its arguments
+  applyToResults fun actions = do
     tcm <- Lens.view tcCache
-    let argN = map (Left . unSimIO tcm) (arg0:arg1:rest)
-    mkExpr False Sequential dst (mkApps fun0 argN)
-  (Prim (PrimInfo "Clash.Explicit.SimIO.apSimIO#" _ _ _ _),(lefts -> args)) -> do
-    collectAppIO dst args (arg1:rest)
-  _ -> error ("internal error:\n" ++ showPpr (fun1:arg1:rest))
+    let
+      results = map (unSimIO tcm) actions
+      is0 = mkInScopeSet (Lens.foldMapOf (traverse . freeIds) unitVarSet (fun:actions))
+      (is1,vars) = mapAccumL (newVar tcm) is0 results
+      binds = zipWith NonRec vars results
+    mkExpr False Sequential dst (foldr Let (apply is1 (deShadowTerm is1 fun) vars) binds)
 
+  newVar tcm is e =
+    let v = uniqAway is (mkLocalId (inferCoreTypeOf tcm e) (mkUnsafeSystemName "c$res" 0))
+    in  (extendInScopeSet is v, v)
 
-collectAppIO _ es _ = error ("internal error:\n" ++ showPpr es)
+  apply is (Lam x e) (v:vs) =
+    apply is (substTm "collectAppIO" (extendIdSubst (mkSubst is) x (C.Var v)) e) vs
+  apply is (Let binds e) vs = Let binds (apply is e vs)
+  apply _ e vs = mkApps e (map (Left . C.Var) vs)
 
 -- | Unwrap the new-type wrapper for things of type SimIO, this is needed to
 -- allow applications of the `State# World` token to the underlying IO type.
