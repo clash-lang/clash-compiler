@@ -590,22 +590,8 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                   return (Noop, dstDecl ++ mealyDecls)
                 Nothing -> return (Noop,[])
 
-          | pNm == "Clash.Explicit.SimIO.bindSimIO#" -> do
-              (expr,decls) <- collectBindIO dst (lefts args)
-              resM <- resBndr True dst
-              case resM of
-                Just (_,dstNms,dstDecl) -> case expr of
-                  Noop ->
-                    return (Noop,decls)
-                  _ -> case dstNms of
-                    [dstNm] -> do
-                      declareUse (Proc Blocking) dstNm
-                      assn <- procAssign Blocking dstNm expr
-                      return ( Identifier dstNm Nothing
-                             , dstDecl ++ decls ++ [assn])
-                    _ -> error $ $(curLoc) ++ "bindSimIO: " ++ show resM
-                _ ->
-                  return (Noop,decls)
+          | pNm == "Clash.Explicit.SimIO.bindSimIO#" ->
+              assignResult =<< collectBindIO dst (lefts args)
 
           | pNm == "Clash.Explicit.SimIO.apSimIO#" -> do
               collectAppIO dst (lefts args) []
@@ -645,24 +631,10 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                 (arg:_) -> mkExpr False Sequential dst arg
                 _ -> error "internal error: insufficient arguments"
 
-          | pNm == "Clash.Explicit.SimIO.pureSimIO#" -> do
-              (expr,decls) <- case lefts args of
-                (arg:_) -> mkExpr False Sequential dst arg
+          | pNm == "Clash.Explicit.SimIO.pureSimIO#" ->
+              case lefts args of
+                (arg:_) -> assignResult =<< mkExpr False Sequential dst arg
                 _ -> error "internal error: insufficient arguments"
-              resM <- resBndr True dst
-              case resM of
-                Just (_,dstNms,dstDecl) -> case expr of
-                  Noop ->
-                    return (Noop,decls)
-                  _ -> case dstNms of
-                    [dstNm] -> do
-                      declareUse (Proc Blocking) dstNm
-                      assn <- procAssign Blocking dstNm expr
-                      return ( Identifier dstNm Nothing
-                             , dstDecl ++ decls ++ [assn])
-                    _ -> error "internal error"
-                _ ->
-                  return (Noop,decls)
 
           | pNm == showt 'IS -> do
               (expr,decls) <- case lefts args of
@@ -707,6 +679,19 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
               return (BlackBoxE "" [] [] []
                         (BBTemplate [Text $ mconcat ["NO_TRANSLATION_FOR:",fromStrict pNm]])
                         (emptyBBContext pNm) False,[])
+
+    -- Assign the result of a 'SimIO' action
+    assignResult :: (Expr, [Declaration]) -> NetlistMonad (Expr, [Declaration])
+    assignResult (Noop, decls) = return (Noop, decls)
+    assignResult (expr, decls) = do
+      resM <- resBndr True dst
+      case resM of
+        Nothing -> return (Noop, decls)
+        Just (_,[dstNm],dstDecl) -> do
+          declareUse (Proc Blocking) dstNm
+          assn <- procAssign Blocking dstNm expr
+          return (Identifier dstNm Nothing, dstDecl ++ decls ++ [assn])
+        _ -> error ($(curLoc) ++ "assignResult: " ++ show resM)
 
     -- Do we need to create a new identifier to assign the result?
     --
