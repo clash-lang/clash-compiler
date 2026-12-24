@@ -55,6 +55,7 @@ import           Clash.Util                              (curLoc)
 import           Clash.Util.Supply                (Supply, freshId)
 
 import           Clash.GHC.Evaluator.Primitive
+import           Clash.GHC.Evaluator.Primitives.GHC.Base (unfoldStringLiteral)
 
 evaluator :: Evaluator
 evaluator = Evaluator
@@ -373,6 +374,8 @@ instantiate _ p _ _ = error $ "Evaluator.instantiate: Not a tylambda: " ++ show 
 
 -- | Evaluate a case-expression
 scrutinise :: TyConMap -> Value -> Type -> [Alt] -> Machine -> Machine
+scrutinise tcm (unfoldStringLiteral tcm -> Just v) altTy alts m =
+  scrutinise tcm v altTy alts m
 scrutinise _tcm v _altTy [] m = setTerm (valToTerm v) m
 -- [Note: empty case expressions]
 --

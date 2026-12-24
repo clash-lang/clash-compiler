@@ -572,6 +572,7 @@ runClashTest t3105Env = defaultMain
                           , hdlSim = []
                           }
            in runTest "NameOverlap" _opts
+        , runTest "MatchStringLiteral" def
         , runTest "NestedPrimitives" def{hdlSim=[]}
         , runTest "NestedPrimitives2" def{hdlSim=[]}
         , runTest "NORX" def
