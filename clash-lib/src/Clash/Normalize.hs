@@ -25,6 +25,7 @@ import           Control.Monad.IO.Class           (liftIO)
 import           Control.Monad.State.Strict       (State)
 import           Data.Default                     (def)
 import           Data.Either                      (lefts,partitionEithers,rights)
+import           Data.Graph                       (SCC (..), stronglyConnComp)
 import qualified Data.IntMap                      as IntMap
 import qualified Data.IORef                       as IORef
 import           Clash.Data.UniqMap               (UniqMap)
@@ -69,7 +70,7 @@ import           Clash.Core.Type                  (isFunTy, isPolyTy)
 import           Clash.Core.Var                   (Id, Var (..), isLocalId)
 import           Clash.Core.VarEnv
   (VarEnv, elemVarEnv, elemVarSet, eltsVarEnv, emptyInScopeSet, emptyVarEnv,
-   extendVarEnv, lookupVarEnv, mapVarEnv, mapMaybeVarEnv,
+   extendVarEnv, lookupVarEnv, mapVarEnv,
    mkVarEnv, mkVarSet, notElemVarEnv, notElemVarSet, nullVarEnv, unionVarEnv)
 import           Clash.Debug                      (traceIf)
 import           Clash.Driver.Types
@@ -227,12 +228,6 @@ normalize' nm = do
          then do
             tmNorm <- normalizeTopLvlBndr isTopEnt nm (Binding nm' sp inl pr tm r)
             let usedBndrs = Lens.toListOf globalIds (bindingTerm tmNorm)
-            traceIf (bindingRecursive tmNorm)
-                    (concat [ $(curLoc),"Expr belonging to bndr: ",nmS ," (:: "
-                            , showPpr (coreTypeOf (bindingId tmNorm))
-                            , ") remains recursive after normalization:\n"
-                            , showPpr (bindingTerm tmNorm) ])
-                    (return ())
             prevNorm <- mapVarEnv bindingId <$> Lens.use (extra.normalized)
             let toNormalize = filter (`notElemVarSet` topEnts)
                             $ filter (`notElemVarEnv` (extendVarEnv nm nm prevNorm)) usedBndrs
@@ -279,21 +274,34 @@ normalize' nm = do
 
     Nothing -> error $ $(curLoc) ++ "Expr belonging to bndr: " ++ nmS ++ " not found"
 
--- | Check whether the normalized bindings are non-recursive. Errors when one
--- of the components is recursive.
+-- | Check whether the cleaned up bindings are non-recursive. Errors when one of
+-- the components is recursive, or when multiple components are mutually
+-- recursive.
+--
+-- This check comes after 'cleanupGraph', because inlining a function can remove
+-- a recursive call.
 checkNonRecursive
-  :: BindingMap
-  -- ^ List of normalized binders
+  :: Id
+  -- ^ Root of the call graph
   -> BindingMap
-checkNonRecursive norm = case mapMaybeVarEnv go norm of
-  rcs | nullVarEnv rcs  -> norm
+  -- ^ Bindings before 'cleanupGraph'. For recursive functions, 'cleanupGraph'
+  -- drops bindings that are still used.
+  -> BindingMap
+  -- ^ Bindings after 'cleanupGraph'
+  -> BindingMap
+checkNonRecursive topEntity norm cleaned = case concat [bs | CyclicSCC bs <- sccs] of
+  []  -> cleaned
   rcs -> error $ $(curLoc) ++ "Callgraph after normalization contains following recursive components: "
                    ++ show (vcat [ ppr a <> ppr b
-                                 | (a,b) <- eltsVarEnv rcs
+                                 | Binding{bindingId=a, bindingTerm=b} <- rcs
                                  ])
  where
-  go (Binding nm _ _ _ tm r) =
-    if r then Just (nm,tm) else Nothing
+  sccs = stronglyConnComp
+    [ (b, nm, UniqMap.keys used)
+    | (nm, used) <- UniqMap.toList (callGraph bndrs topEntity)
+    , Just b <- [UniqMap.lookup nm bndrs]
+    ]
+  bndrs = cleaned `unionVarEnv` norm
 
 -- | Perform general \"clean up\" of the normalized (non-recursive) function
 -- hierarchy. This includes:

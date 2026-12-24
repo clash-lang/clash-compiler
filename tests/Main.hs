@@ -530,6 +530,10 @@ runClashTest t3105Env = defaultMain
           hdlTargets=[VHDL]
         , expectClashFail=Just (def, "This binder has a non-representable return type and can't be normalized:")
         }
+      , runTest "RecursiveSpecializations" def{
+          hdlTargets=[VHDL]
+        , expectClashFail=Just (def, "Callgraph after normalization contains following recursive components:")
+        }
 --        Disabled, due to it eating gigabytes of memory:
 --      , runTest "RecursivePoly" def{
 --          hdlTargets=[VHDL]
@@ -578,6 +582,7 @@ runClashTest t3105Env = defaultMain
         , runTest "NORX" def
         , runTest "Parameters" def{hdlTargets=[VHDL]}
         , runTest "RecordSumOfProducts" def{hdlSim=[]}
+        , runTest "RecursionRemovedByInlining" def
         , runTest "Replace" def
         , runTest "TestIndex" def{hdlSim=[]}
         , runTest "Time" def
