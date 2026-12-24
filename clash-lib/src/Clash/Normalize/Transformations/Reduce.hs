@@ -456,7 +456,7 @@ reduceFoldrHandler ReducePrimContext{..}
       Right n -> do
         aNonRep <- isUntranslatableType_not_poly aTy
         bNonRep <- isUntranslatableType_not_poly bTy
-        shouldReduce1 <- List.orM [ pure ultra
+        shouldReduce1 <- List.orM [ pure (ultra || n < 2)
                              , shouldReduce (tfContext transformContext)
                              , pure (aNonRep || bNonRep)
                              -- Note [Unroll shouldSplit types]

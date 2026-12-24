@@ -1418,6 +1418,7 @@ runClashTest t3105Env = defaultMain
         , runTest "Fold" def
         , runTest "FoldlFuns" def{hdlSim=[]}
         , runTest "Foldr" def
+        , runTest "FoldrClockReset" def
         , runTest "FoldrEmpty" def
         , runTest "FunctionsSignalIndex" def
         , runTest "HOClock" def{hdlSim=[]}
