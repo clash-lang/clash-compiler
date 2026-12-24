@@ -1356,7 +1356,9 @@ usedVariables (BlackBoxE _ _ _ _ t bb _) = nub (sList ++ sList')
     matchVar _                  = Nothing
 
     t'     = onBlackBox id (\_ _ _ -> []) t
-    usedIs = mapMaybe (indexMaybe (bbInputs bb)) (concatMap (walkElement matchArg) t')
+    usedIs = mapMaybe (indexMaybe (bbInputs bb)) $ case t of
+      N.BBTemplate {} -> concatMap (walkElement matchArg) t'
+      N.BBFunction {} -> getUsedArguments t
     sList  = concatMap (\(e,_,_) -> usedVariables e) usedIs
     sList' = concatMap (walkElement matchVar) t'
 

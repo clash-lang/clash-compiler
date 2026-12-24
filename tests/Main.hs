@@ -906,6 +906,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3627_ExpWidth" def
         , runTest "T3629_ReplaceDuplicatedValue" def
         , outputTest "T3629_ReplaceDuplicatedValue" def{hdlTargets=[Verilog]}
+        , runTest "T3633ReplaceSensitivityList" def{hdlTargets=[VHDL]}
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only
