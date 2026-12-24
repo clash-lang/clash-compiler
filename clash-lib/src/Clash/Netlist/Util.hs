@@ -2170,7 +2170,12 @@ expandTopEntityOrErrM
 expandTopEntityOrErrM ihwtys ohwty topM = do
   is <- identifierSetM id
   let eTop = expandTopEntityOrErr ihwtys ohwty topM
-  let ete = evalState (traverse (either Id.addRaw Id.makeBasic) eTop) (Id.clearSet is)
+  let
+    ete = flip evalState (Id.clearSet is) $ do
+      -- Names given by the user are added first, such that no name is generated
+      -- that the user gave to another port.
+      ete0 <- traverse (either (fmap Right . Id.addRaw) (pure . Left)) eTop
+      traverse (either Id.makeBasic pure) ete0
   Id.addMultiple (toList ete)
   pure ete
 

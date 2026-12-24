@@ -121,7 +121,7 @@ import qualified Clash.Netlist.Id                 as Id
 import           Clash.Netlist.Types
   (IdentifierText, BlackBox (..), Component (..), FilteredHWType, HWMap, SomeBackend (..),
    TopEntityT(..), TemplateFunction, ComponentMap, findClocks, ComponentMeta(..))
-import           Clash.Netlist.Util               (checkTopEntityPorts)
+import           Clash.Netlist.Util               (checkTopEntityPorts, prefixParent)
 import           Clash.Normalize                  (checkNonRecursive, cleanupGraph,
                                                    normalize, runNormalization)
 import           Clash.Normalize.Util             (callGraph, tvSubstWithTyEq)
@@ -157,9 +157,16 @@ splitTopAnn
   -- ^ Port annotations for top entity
   -> TopEntity
   -- ^ New top entity with split ports (or the old one if not applicable)
-splitTopAnn tcm sp typ@(tyView -> FunTy {}) t@Synthesize{t_inputs} =
+splitTopAnn tcm sp typ@(tyView -> FunTy {}) t@Synthesize{t_inputs, t_output} =
   t{t_inputs=go typ t_inputs}
  where
+  -- The names in the annotation, with the prefixes of the products they are in
+  userNames :: [PortName]
+  userNames = concatMap flatten (t_output : t_inputs)
+   where
+    flatten (PortProduct nm ps) = concatMap (flatten . prefixParent nm) ps
+    flatten p = [p]
+
   go :: Type -> [PortName] -> [PortName]
   go _ [] = []
   go (tyView -> FunTy a res) (p:ps)
@@ -178,7 +185,9 @@ splitTopAnn tcm sp typ@(tyView -> FunTy {}) t@Synthesize{t_inputs} =
           PortProduct nm portNames0 ->
             let
               n = length argTys
-              newPortNames = map (PortName . show) [(0::Int)..]
+              newPortNames =
+                filter ((`notElem` userNames) . prependName nm)
+                       (map (PortName . show) [(0::Int)..])
               portNames1 = map (prependName nm) (portNames0 ++ newPortNames)
               newLam = foldr1 mkFunTy (argTys ++ [res])
             in

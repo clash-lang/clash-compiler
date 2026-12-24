@@ -1320,6 +1320,7 @@ runClashTest t3105Env = defaultMain
             }
         , runTest "T1139" def{hdlSim=[]}
         , runTest "ZeroWidthPorts" def{hdlSim=[]}
+        , runTest "GeneratedPortNames" def{hdlSim=[], buildTargets=BuildSpecific ["top"]}
         , let _opts = def { hdlTargets=[Verilog]
                           , buildTargets=BuildSpecific ["PortNames_testBench"]
                           }
