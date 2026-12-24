@@ -23,6 +23,7 @@ module Clash.Rewrite.WorkFree
 import Control.Lens (Lens')
 import Control.Monad.Extra (allM, andM, eitherM)
 import Control.Monad.State.Class (MonadState)
+import Data.Either (lefts, rights)
 import qualified Data.Text.Extra as Text
 import GHC.Stack (HasCallStack)
 
@@ -32,7 +33,7 @@ import Clash.Core.HasType
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
 import Clash.Core.TyCon (TyConMap)
-import Clash.Core.Type (isPolyFunTy)
+import Clash.Core.Type (isPolyFunTy, splitFunForallTy)
 import Clash.Core.Util
 import Clash.Core.Var (Id, isLocalId)
 import Clash.Core.VarEnv (VarEnv, lookupVarEnv)
@@ -106,7 +107,10 @@ isWorkFree cache bndrs = go True
           WorkConstant -> pure True
           WorkNever -> allM goArg args
           WorkIdentity _ _ -> allM goArg args
-          WorkVariable -> pure (all isConstantArg args)
+          -- A subterm that still needs arguments might get them from the term
+          -- around it. For example, @foldr xor## low v@ applies @xor##@.
+          WorkVariable ->
+            pure (all isConstantArg args && (isOutermost || isSaturated pr args))
           WorkAlways -> pure False
 
       Lam _ e -> andM [go False e, allM goArg args]
@@ -120,6 +124,9 @@ isWorkFree cache bndrs = go True
       Tick _ _ -> error "isWorkFree: unexpected Tick"
       App {}   -> error "isWorkFree: unexpected App"
       TyApp {} -> error "isWorkFree: unexpected TyApp"
+
+  isSaturated pr args =
+    length (lefts args) >= length (rights (fst (splitFunForallTy (primType pr))))
 
   goArg e = eitherM (go False) (pure . const True) (pure e)
   isConstantArg = either isConstant (const True)

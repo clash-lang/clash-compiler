@@ -6,11 +6,13 @@
   Tests for "Clash.Rewrite.WorkFree"
 -}
 
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Clash.Tests.Rewrite.WorkFree (tests) where
 
 import Control.Monad.Trans.State.Strict (evalState)
+import Data.Text (Text)
 
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -18,8 +20,10 @@ import Test.Tasty.HUnit
 import Clash.Core.Name (NameSort (User))
 import Clash.Core.Term
   ( IsMultiPrim (SingleResult), Pat (DefaultPat, LitPat), PrimInfo (..)
-  , PrimUnfolding (NoUnfolding), Term (..), WorkInfo (WorkVariable), mkTmApps )
+  , PrimUnfolding (NoUnfolding), Term (..), WorkInfo (WorkNever, WorkVariable)
+  , mkTmApps )
 import Clash.Core.Literal (Literal (IntLiteral))
+import Clash.Core.Type (Type, mkFunTy)
 import Clash.Core.VarEnv (emptyVarEnv)
 import Clash.Rewrite.WorkFree (isWorkFree)
 
@@ -34,10 +38,17 @@ y = intVar User "y" 2
 
 -- | A primitive that does work, unless its arguments are constant
 multiply :: Term
-multiply = Prim PrimInfo
-  { primName = "multiply"
-  , primType = intFunTy 2
-  , primWorkInfo = WorkVariable
+multiply = primitive "multiply" (intFunTy 2) WorkVariable
+
+-- | A primitive that only does the work of its function argument
+zipWith# :: Term
+zipWith# = primitive "zipWith" (mkFunTy (intFunTy 2) (intFunTy 2)) WorkNever
+
+primitive :: Text -> Type -> WorkInfo -> Term
+primitive name ty workInfo = Prim PrimInfo
+  { primName = name
+  , primType = ty
+  , primWorkInfo = workInfo
   , primMultiResult = SingleResult
   , primUnfolding = NoUnfolding
   }
@@ -52,4 +63,9 @@ tests =
         workFree (caseX x y) @?= True
         workFree (caseX (mkTmApps multiply [x, y]) y) @?= False
         workFree (caseX y (mkTmApps multiply [x, y])) @?= False
+
+      -- @(*)@ does no work by itself, but it does in @zipWith (*) x y@
+    , testCase "primitive as an argument" $ do
+        workFree multiply @?= True
+        workFree (mkTmApps zipWith# [multiply, x, y]) @?= False
     ]
