@@ -922,10 +922,12 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
 
       (exprArg,inpDeclsMisc) <- mkExpr False Concurrent iDst mealyIn
 
-      argAssign <- case iBinders of
-        ((i,_):_) -> do assn <- contAssign (Id.unsafeFromCoreId i) exprArg
-                        pure [assn]
-        _ -> error "internal error: insufficient iBinders"
+      argAssign <- case exprArg of
+        Noop -> pure []
+        _ -> case iBinders of
+          ((i,_):_) -> do assn <- contAssign (Id.unsafeFromCoreId i) exprArg
+                          pure [assn]
+          _ -> error "internal error: insufficient iBinders"
 
       -- Split netdecl declarations and other declarations
       let (netDeclsSeqMisc,seqDeclsOther) = partition isNet (seqDecls ++ resDecls)
