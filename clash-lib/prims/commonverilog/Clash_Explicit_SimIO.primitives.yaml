@@ -48,7 +48,7 @@
     name: Clash.Explicit.SimIO.putChar
     kind: Declaration
     renderVoid: RenderVoid
-    template: $ungetc(~ARG[0],~ARG[1]);
+    template: $fwrite(~ARG[1],"%c",~ARG[0]);
 - BlackBox:
     name: Clash.Explicit.SimIO.getLine
     kind: Declaration
