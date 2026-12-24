@@ -11,6 +11,7 @@
 
 module Clash.Tests.Normalize.Transformations.DEC (tests) where
 
+import Control.Lens (toListOf)
 import Data.Default (def)
 import Data.List (find)
 import qualified Data.Text as Text
@@ -18,6 +19,7 @@ import qualified Data.Text as Text
 import Test.Tasty
 import Test.Tasty.HUnit
 
+import Clash.Core.FreeVars (freeLocalIds)
 import Clash.Core.Literal (Literal (IntLiteral))
 import Clash.Core.Name (Name (..), NameSort (User))
 import Clash.Core.Term (Bind (..), Pat (..), Term (..), mkApps)
@@ -91,10 +93,36 @@ decDoesNotCaptureLiftedExpression = do
     Nothing -> assertFailure ("DEC did not lift out f:\n" <> showPprU res1)
   runDEC supply (decTerm (varUniq fOut)) >>= assertNoShadowing
 
+-- | If an expression that binds a function @k1@ is copied into several
+-- alternatives, all of them have their own @k1@, with the same unique:
+--
+-- > case s of
+-- >   _ -> let k1 = \\a -> f a in k1 y
+-- >   1 -> let k1 = \\a -> f a in k1 x
+--
+-- DEC lifted @k1@ out of the whole expression, where it is not in scope.
+decDoesNotLiftLocalFunctions :: Assertion
+decDoesNotLiftLocalFunctions = do
+  supply <- newSupply
+  res <- runDEC supply term
+  let escaped = filter (`notElem` [sId, xId, yId]) (toListOf freeLocalIds res)
+  assertBool ("Not in scope: " <> show escaped <> "\n" <> showPprU res)
+             (null escaped)
+ where
+  k1 = (intId User "k1" 500){varType = intFunTy 1}
+  a = intId User "a" 501
+  callOfK1 arg =
+    Let (NonRec k1 (Lam a (App (Var fId) (Var a)))) (App (Var k1) (Var arg))
+  term =
+    Case (Var sId) intTy
+      [(DefaultPat, callOfK1 yId), (LitPat (IntLiteral 1), callOfK1 xId)]
+
 tests :: TestTree
 tests =
   testGroup
     "Clash.Tests.Normalize.Transformations.DEC"
     [ testCase "DEC does not capture lifted expressions (#1317)"
         decDoesNotCaptureLiftedExpression
+    , testCase "DEC does not lift functions that are bound in the case-expression"
+        decDoesNotLiftLocalFunctions
     ]

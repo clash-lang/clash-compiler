@@ -84,7 +84,7 @@ import Clash.Core.Type
   ( Type, TypeView (..), coreView, isPolyFunTy, mkTyConApp, splitFunForallTy
   , tyView)
 import Clash.Core.Util (mkInternalVar, mkSelectorCase, sccLetBindings)
-import Clash.Core.Var (Id, isGlobalId, isLocalId, varName)
+import Clash.Core.Var (Id, Var, isGlobalId, varName)
 import Clash.Core.VarEnv
   ( InScopeSet, elemInScopeSet, extendInScopeSet, extendInScopeSetList
   , notElemInScopeSet, unionInScope)
@@ -166,7 +166,7 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
     -- that would be interesting to share out of the case-alternatives.
     (_,isCollected,collected) <- collectGlobals isCtx [] [] e
     -- Filter those that are used at most once in every (nested) branch.
-    let disJoint = filter (isDisjoint . snd) collected
+    let disJoint = filter canLift collected
     if null disJoint
        then return e
        else do
@@ -213,6 +213,14 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
          lb1 <- bottomupR $(asRewriteQ deadCode) ctx lb
          changed lb1
   where
+    -- Functions and types that are bound inside the case-expression itself cannot
+    -- be lifted out of it. Several alternatives can have calls of such a function,
+    -- if they are copies of the same expression.
+    canLift (fun,tree) =
+      isDisjoint tree &&
+      all (`onlyMentions` isCtx)
+          (Left fun : concatMap (map Right . Either.rights . snd) tree)
+
     -- Make the let-binder for the lifted expressions
     mkFunOut tcm isN (fun,cs) = do
       let (_ticks,args) = Maybe.fromMaybe
@@ -557,20 +565,24 @@ disJointSelProj inScope argTy cs funName argN = do
 --        equality, hence we don't have to care about the shape of the proof.
 areShared :: TyConMap -> InScopeSet -> [Either Term Type] -> Bool
 areShared _   _       []       = True
-areShared tcm inScope xs@(x:_) = noFV1 && (isProof x || allEqual xs)
+areShared tcm inScope xs@(x:_) =
+  x `onlyMentions` inScope && (isProof x || allEqual xs)
  where
-  noFV1 = case x of
-    Right ty -> getAll (Lens.foldMapOf (typeFreeVars' isLocallyBound mempty)
-                                       (const (All False)) ty)
-    Left tm  -> getAll (Lens.foldMapOf (termFreeVars' isLocallyBound)
-                                       (const (All False)) tm)
-
-  isLocallyBound v = isLocalId v && v `notElemInScopeSet` inScope
-
   isProof (Left co) = case tyView (inferCoreTypeOf tcm co) of
     TyConApp (nameOcc -> nm) _ ->  nm == fromTHName ''(~)
     _ -> False
   isProof _ = False
+
+-- | Test if all free local variables of a term or type are in scope
+onlyMentions :: Either Term Type -> InScopeSet -> Bool
+onlyMentions x inScope = case x of
+  Right ty -> getAll (Lens.foldMapOf (typeFreeVars' isLocallyBound mempty)
+                                     (const (All False)) ty)
+  Left tm  -> getAll (Lens.foldMapOf (termFreeVars' isLocallyBound)
+                                     (const (All False)) tm)
+ where
+  isLocallyBound :: Var a -> Bool
+  isLocallyBound v = not (isGlobalId v) && v `notElemInScopeSet` inScope
 
 -- | Create a case-expression that selects between the distinct arguments given
 -- a case-tree
