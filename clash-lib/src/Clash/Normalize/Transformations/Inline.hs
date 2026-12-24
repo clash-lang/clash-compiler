@@ -89,6 +89,7 @@ import Clash.Core.VarEnv
   , notElemVarSet, nullVarEnv, unionVarEnv, unionVarEnvWith, unitVarSet)
 import Clash.Debug (trace)
 import Clash.Driver.Types (Binding(..))
+import Clash.Driver.Warning (warnAboutM)
 import Clash.Primitives.Types
   (CompiledPrimMap, Primitive(..), TemplateKind(..))
 import Clash.Rewrite.Combinators (allR)
@@ -110,6 +111,7 @@ import Clash.Normalize.Util
 import Clash.Unique (Unique)
 import Clash.Util (curLoc)
 import qualified Clash.Util.Interpolate as I
+import Clash.Warning (ClashWarning(WarnInlineLimit))
 
 {- [Note] join points and void wrappers
 Join points are functions that only occur in tail-call positions within an
@@ -681,7 +683,7 @@ inlineNonRepWorker e@(Case scrut altsTy alts)
   | (Var f, args,ticks) <- collectArgsTicks scrut
   , isGlobalId f
   = do
-    (cf,_)    <- Lens.use curFun
+    (cf,sp)   <- Lens.use curFun
     isInlined <- zoomExtra (alreadyInlined f cf)
     limit     <- Lens.view inlineLimit
     tcm       <- Lens.view tcCache
@@ -691,14 +693,15 @@ inlineNonRepWorker e@(Case scrut altsTy alts)
       -- Constraint dictionary inlining always terminates, so we ignore the
       -- usual inline safeguards.
       notClassTy = not (isClassTy tcm scrutTy)
-      overLimit = notClassTy && (Maybe.fromMaybe 0 isInlined) > limit
-
+      count = Maybe.fromMaybe 0 isInlined
+      overLimit = notClassTy && count > limit
 
     bodyMaybe   <- lookupVarEnv f <$> Lens.use bindings
     nonRepScrut <- isUntranslatableType False scrutTy
     case (nonRepScrut, bodyMaybe) of
       (True, Just b) -> do
-        if overLimit then
+        giveUp <- if overLimit then isRecursiveBndr f else pure False
+        if giveUp then
           trace ($(curLoc) ++ [I.i|
             InlineNonRep: #{showPpr (varName f)} already inlined
             #{limit} times in: #{showPpr (varName cf)}. The type of the subject
@@ -712,6 +715,21 @@ inlineNonRepWorker e@(Case scrut altsTy alts)
             Run with '-fclash-inline-limit=N' to increase the inline limit to N.
           |]) (return e)
         else do
+          -- Inlining a function that isn't recursive only goes on forever if it
+          -- calls itself through a recursive data type. But it can take very long
+          -- and duplicate a lot of hardware, so mention the function once.
+          Monad.when (overLimit && count == 10 * limit) $
+            warnAboutM WarnInlineLimit sp [I.i|
+              InlineNonRep: #{showPpr (varName f)} already inlined
+              #{count} times in: #{showPpr (varName cf)}. The type of the subject
+              is:
+
+                #{showPpr' def{displayTypes=True\} scrutTy}
+
+              Function #{showPpr (varName f)} is not recursive, so the inline limit
+              does not apply. Compilation can take very long, and the result can
+              contain a lot of duplicated hardware.
+            |]
           Monad.when notClassTy (zoomExtra (addNewInline f cf))
 
           let scrutBody0 = mkTicks (bindingTerm b) (mkInlineTick f : ticks)

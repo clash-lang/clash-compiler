@@ -1449,6 +1449,14 @@ runClashTest t3105Env = defaultMain
 #if !defined(darwin_HOST_OS)
         , clashLibTest "UnconcatBitVectorLiteral" def{hdlTargets=[Verilog]}
 #endif
+        , runTest "UnrollPastInlineLimit" def
+        , clashTestVariants "InlineLimitPromoted"
+          [ runTest "UnrollPastInlineLimit" def{
+              hdlTargets=[VHDL]
+            , clashFlags=["-fclash-inline-limit=1", "-Werror=clash-inline-limit"]
+            , expectClashFail=Just (def, "[-Werror=clash-inline-limit]")
+            }
+          ]
         , runTest "VACC" def{hdlSim=[]}
         , runTest "VEmpty" def
         , runTest "VIndex" def{hdlSim=[]}

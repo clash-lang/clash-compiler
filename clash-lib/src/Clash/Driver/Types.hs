@@ -295,8 +295,10 @@ data ClashOpts = ClashOpts
   --
   -- Command line flag: -Werror
   , opt_inlineLimit :: Int
-  -- ^ Change the number of times a function f can undergo inlining inside
-  -- some other function g. This prevents the size of g growing dramatically.
+  -- ^ Change the number of times a recursive function f can undergo inlining
+  -- inside some other function g. This stops the unfolding of f. If f isn't
+  -- recursive, Clash only gives a warning ('Clash.Warning.WarnInlineLimit'),
+  -- at ten times this number.
   --
   -- Command line flag: -fclash-inline-limit
   , opt_specLimit :: Int
