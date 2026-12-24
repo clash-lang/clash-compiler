@@ -20,6 +20,7 @@ module Clash.Core.Util where
 
 import Control.Exception.Base (patError)
 import GHC.Prim.Panic (absentError)
+import Control.Monad.Extra                     (concatMapM)
 import Control.Monad.Trans.Except              (Except, throwE, runExcept)
 import Data.Bifunctor                          (first, second)
 import qualified Data.HashSet                  as HashSet
@@ -650,9 +651,6 @@ shouldSplit
   -- >      , [Int, (Clock, Bool)])
   --
   -- An outer loop is required to subsequently split the /(Clock, Bool)/ tuple.
-shouldSplit tcm (tyView ->  TyConApp (nameOcc -> "Clash.Explicit.SimIO.SimIO") [tyArg]) =
-  -- We also look through `SimIO` to find things like Files
-  shouldSplit tcm tyArg
 -- Splitting a product with synthesis attributes would silently drop them
 shouldSplit _ (AnnType {}) = Nothing
 shouldSplit tcm ty = shouldSplit0 tcm (tyView (coreView tcm ty))
@@ -750,6 +748,9 @@ splitTy (TyConApp tcNm0 _)
                          -- GHC >= 9.14.
                          , "GHC.IO.Handle.Types.Handle"
                          , "GHC.Internal.IO.Handle.Types.Handle"
+                         -- Projecting a 'Reg' out of a product would copy the
+                         -- register, writes would then only reach the copy
+                         , "Clash.Explicit.SimIO.Reg"
                          ]
 splitTy _ = False
 
@@ -791,6 +792,15 @@ splitShouldSplit tcm = foldr go []
   go ty rest = case shouldSplit tcm ty of
     Just (_,_,tys) -> splitShouldSplit tcm tys ++ rest
     Nothing        -> ty : rest
+
+-- | Take a value of a type that 'shouldSplit' apart, in the same order as
+-- 'splitShouldSplit'
+splitShouldSplitTerm :: MonadUnique m => TyConMap -> InScopeSet -> Term -> m [Term]
+splitShouldSplitTerm tcm is0 = go
+ where
+  go tm = case shouldSplit tcm (inferCoreTypeOf tcm tm) of
+    Just (_, Projections projections, _) -> concatMapM go =<< projections is0 tm
+    Nothing -> pure [tm]
 
 -- | Strip implicit parameter wrappers (IP)
 stripIP :: Type -> Type

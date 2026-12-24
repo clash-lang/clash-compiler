@@ -79,7 +79,8 @@ import Clash.Core.Term
 import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
 import Clash.Core.Type
   (TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
-import Clash.Core.Util (hasFunction, isSignalType, primUCo, renameIds)
+import Clash.Core.Util
+  (hasFunction, hasReg, isSignalType, primUCo, renameIds)
 import Clash.Core.Var (Id, Var(..), isGlobalId, isLocalId)
 import Clash.Core.VarEnv
   ( InScopeSet, VarEnv, VarSet, elemUniqInScopeSet, elemVarEnv, elemVarSet
@@ -767,7 +768,8 @@ inlineOrLiftNonRepWorker ctx eLet bind body =
         ]
 {-# SCC inlineOrLiftNonRepWorker #-}
 
--- | Inline anything of type `SimIO`: IO actions cannot be shared
+-- | Inline anything of type `SimIO`: IO actions cannot be shared. Also inline
+-- references to values with a register: writes would only reach the copy.
 inlineSimIO :: Transformation
 inlineSimIO = toTransformation "bindSimIO" (onLet 'inlineSimIOWorker)
 
@@ -777,9 +779,21 @@ inlineSimIOWorker
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
 inlineSimIOWorker = inlineBinders test
   where
-    test _ (i,_) = case tyView (coreTypeOf i) of
-      TyConApp tc _ -> return $! nameOcc tc == Text.showt ''SimIO.SimIO
-      _ -> return False
+    test e (i,rhs)
+      | isSimIO (coreTypeOf i) = return True
+      | isReference rhs = do
+          tcm <- Lens.view tcCache
+          return $! isSimIO (inferCoreTypeOf tcm e) && hasReg tcm (coreTypeOf i)
+      | otherwise = return False
+
+    isSimIO ty = case tyView ty of
+      TyConApp tc _ -> nameOcc tc == Text.showt ''SimIO.SimIO
+      _ -> False
+
+    isReference e = case stripTicks e of
+      Var _ -> True
+      Case scrut _ [_] -> isReference scrut
+      _ -> False
 {-# SCC inlineSimIOWorker #-}
 
 -- | True when @e@, appearing at context @cc@, is an inner (partial) position

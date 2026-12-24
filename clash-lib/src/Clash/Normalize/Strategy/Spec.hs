@@ -87,7 +87,7 @@ normalizationSpec constantPropagationName =
                  repeatR (bottomup (chain [caseCon, inlineSplitProduct])
                           >-> pass "nameArgs" 'nameArgsAfterAliases
                           >-> bindConst)
-                 >-> letTL
+                 >-> letTL >-> bindSimIO
     bindSimIO  = topdown inlineSimIO
 
 

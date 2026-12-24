@@ -873,6 +873,16 @@ mkExpr bbEasD declType bndr app =
         hwTy:_ -> hwTy
         _ -> error ("internal error: unable to extract sufficient hwTys from: " <> show bndr)
   let invalid kind = throw (ClashException sp ($(curLoc) ++ "Not in normal form: " ++ kind ++ "\n\n" ++ showPpr app) Nothing)
+      suffixBndr suffix = case bndr of
+        MultiId _ -> throw (ClashException sp ($(curLoc) ++ "\n" ++ [I.i|
+          Can't translate an expression with more than one result:
+
+            #{showPpr app}
+
+          An initial state of 'mealyIO' with more than one register can't be the
+          result of a 'case' or an 'if', or of a function that isn't inlined.
+        |]) Nothing)
+        _ -> Id.suffix (netlistId1 id Id.unsafeFromCoreId bndr) suffix
   case appF of
     Data dc -> mkDcApplication declType hwTys bndr dc tmArgs
     Prim pInfo -> mkPrimitive False bbEasD declType bndr pInfo args tickDecls
@@ -884,7 +894,7 @@ mkExpr bbEasD declType bndr app =
             return (Identifier (Id.unsafeFromCoreId f) Nothing, [])
       | not (null tyArgs) -> invalid "Var-application with type arguments"
       | otherwise -> do
-          argNm <- Id.suffix (netlistId1 id Id.unsafeFromCoreId bndr) "fun_arg"
+          argNm <- suffixBndr "fun_arg"
           decls  <- mkFunApp declType argNm f tmArgs tickDecls
           if isVoid hwTyA then
             return (Noop, decls)
@@ -894,7 +904,7 @@ mkExpr bbEasD declType bndr app =
                    , NetDecl Nothing argNm hwTyA : decls)
     Case scrut ty' [alt] -> mkProjection declType bbEasD bndr scrut ty' alt
     Case scrut tyA (alt:alts) -> do
-      argNm <- Id.suffix (netlistId1 id Id.unsafeFromCoreId bndr) "sel_arg"
+      argNm <- suffixBndr "sel_arg"
       decls  <- mkSelection declType (NetlistId argNm (netlistTypes1 bndr))
                             scrut tyA (alt :| alts) tickDecls
       if isVoid hwTyA then

@@ -38,6 +38,7 @@ import           Control.Lens                  ((%=))
 import qualified Control.Lens                  as Lens
 import           Control.Monad                 (unless, replicateM, zipWithM)
 import           Control.Monad.Extra           (concatMapM)
+import           Control.Monad.State           (evalState)
 import           Data.Bifunctor                (first, second)
 import           Data.Either                   (lefts, partitionEithers, rights)
 import           Data.Foldable                 (for_)
@@ -80,7 +81,7 @@ import           Clash.Core.TermInfo
 import           Clash.Core.Type               as C
   (Type (..), ConstTy (..), TypeView (..), mkFunTy, splitFunTys, tyView)
 import           Clash.Core.TyCon              as C (TyConMap, tyConDataCons)
-import           Clash.Core.Util               (splitShouldSplit)
+import           Clash.Core.Util               (splitShouldSplit, splitShouldSplitTerm)
 import           Clash.Core.Var                as V
   (Id, isGlobalId, mkLocalId, modifyVarName, varName, varType)
 import           Clash.Core.VarEnv
@@ -100,6 +101,7 @@ import           Clash.Normalize.Primitives    (removedArg)
 import           Clash.Primitives.Types        as P
 import qualified Clash.Primitives.Util         as P
 import           Clash.Signal.Internal         (ActiveEdge (..))
+import           Clash.Unique                  (Unique)
 import           Clash.Util
 import qualified Clash.Util.Interpolate        as I
 import qualified Clash.Warning                 as W
@@ -838,7 +840,9 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
       -- Take into account that the state argument is split over multiple
       -- binders because it contained types that are not allowed to occur in
       -- a HDL aggregate type
-      mealyInitLength = length (splitShouldSplit tcm [inferCoreTypeOf tcm mealyInit])
+      mealyInitLength = case tyView (inferCoreTypeOf tcm mealyInit) of
+        TyConApp _ [stateTy] -> length (splitShouldSplit tcm [stateTy])
+        _ -> error ("internal error:\n" ++ showPpr mealyInit)
       (sArgs,iArgs) = splitAt mealyInitLength args1
   -- Give all binders a unique name
   let sBindings = map (,mealyInit) sArgs ++ map (,mealyIn) iArgs ++ bs
@@ -984,7 +988,7 @@ applyToResults dst fun actions = do
     results = map (unSimIO tcm) actions
     is0 = mkInScopeSet (Lens.foldMapOf (traverse . freeIds) unitVarSet (fun:actions))
     (is1,vars) = mapAccumL (newVar tcm) is0 (zip (names fun) results)
-    body = apply is1 (deShadowTerm is1 fun) vars
+    body = apply tcm is1 (deShadowTerm is1 fun) (map C.Var vars)
   mkExpr False Sequential dst (foldr Let body (zipWith NonRec vars results))
  where
   names (Lam x e) = varName x : names e
@@ -994,10 +998,15 @@ applyToResults dst fun actions = do
     let v = uniqAway is (mkLocalId (inferCoreTypeOf tcm e) nm)
     in  (extendInScopeSet is v, v)
 
-  apply is (Lam x e) (v:vs) =
-    apply is (substTm "applyToResults" (extendIdSubst (mkSubst is) x (C.Var v)) e) vs
-  apply is (Let binds e) vs = Let binds (apply is e vs)
-  apply _ e vs = mkApps e (map (Left . C.Var) vs)
+  apply tcm is (Lam x e) (v:vs)
+    -- 'separateArguments' split the argument of the function, but not the result
+    -- of the action
+    | parts@(_:_:_) <- evalState (splitShouldSplitTerm tcm is v) (0 :: Unique)
+    = apply tcm is (Lam x e) (parts ++ vs)
+    | otherwise
+    = apply tcm is (substTm "applyToResults" (extendIdSubst (mkSubst is) x v) e) vs
+  apply tcm is (Let binds e) vs = Let binds (apply tcm is e vs)
+  apply _ _ e vs = mkApps e (map Left vs)
 
 -- | Unwrap the new-type wrapper for things of type SimIO, this is needed to
 -- allow applications of the `State# World` token to the underlying IO type.
