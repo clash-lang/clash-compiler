@@ -932,6 +932,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3650_PackUndefinedCall" def
         , outputTest "T3651_AnnotateRegSpecialize" def{hdlTargets=[Verilog]}
         , runTest "T3653_SumTypePort" def
+        , runTest "T3655_RecordFieldInFunctionArgument" def
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only

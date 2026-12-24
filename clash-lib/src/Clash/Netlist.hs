@@ -1000,7 +1000,8 @@ mkProjection declType mkDec bndr scrut altTy alt@(pat,v) = do
           -- projected out of and the field, e.g. @s_mode@ for the field
           -- @mode@ of a signal @s@
           scrutNm' <- case (modifier, fieldLabel) of
-            (Just _, Just label) -> Id.suffix selId label
+            (Just _, Just label)
+              | not (isTemplateHole selId) -> Id.suffix selId label
             _ -> Id.next scrutNm
           scrutDecl <- mkInit declType assignTy scrutNm' vHwTy extractExpr
           return (Identifier scrutNm' Nothing, scrutDecl ++ decls)
@@ -1010,6 +1011,11 @@ mkProjection declType mkDec bndr scrut altTy alt@(pat,v) = do
     nestModifier Nothing  m          = m
     nestModifier m Nothing           = m
     nestModifier (Just m1) (Just m2) = Just (Nested m1 m2)
+
+    -- The function argument of a primitive refers to its own arguments with
+    -- holes such as @~ARGN[0][1]@. They are filled in with arbitrary HDL later,
+    -- so they can't be part of a name.
+    isTemplateHole = StrictText.isPrefixOf "~" . Id.toText
 
 -- | Generate an expression for a DataCon application occurring on the RHS of a let-binder
 mkDcApplication
