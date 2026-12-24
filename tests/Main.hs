@@ -951,6 +951,8 @@ runClashTest t3105Env = defaultMain
             , clashFlags=["-fclash-force-undefined1"]
             }
         , runTest "T3636_EvaluatorShadowedLet" def
+        , runTest "T3637_WorkInCaseAlternatives" def
+        , outputTest "T3637_WorkInCaseAlternatives" def{hdlTargets=[Verilog]}
         , runTest "T3642_UnusedUndefinedArgument" def
         , runTest "T3645_VScanToNil" def
         , runTest "T3646_VSelectLast" def
