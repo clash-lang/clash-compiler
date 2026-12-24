@@ -841,7 +841,9 @@ lineToType b [(Typ (Just n))] = let (_,ty,_) = bbInputs b !! n
                                 in  ty
 lineToType b [(TypElem t)]    = case lineToType b [t] of
                                   Vector _ elTy -> elTy
+                                  Void (Just (Vector _ elTy)) -> elTy
                                   MemBlob _ m -> BitVector m
+                                  Void (Just (MemBlob _ m)) -> BitVector m
                                   _ -> error $ $(curLoc) ++ "Element type selection of a non-vector-like type"
 lineToType b [(IndexType (Lit n))] =
   case bbInputs b !! n of
