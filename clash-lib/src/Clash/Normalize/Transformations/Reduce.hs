@@ -754,7 +754,7 @@ reduceReverseHandler context@ReducePrimContext{..}
 
 -- | Reduce a primitive that only selects or reorders the elements of a
 -- 'Clash.Sized.Vector.Vec' or 'Clash.Sized.RTree.RTree', if these are not
--- representable. See 'reduceRearrange'.
+-- representable or the result has to be constant. See 'reduceRearrange'.
 reduceRearrangeHandler
   :: ([Integer] -> [Integer])
   -- ^ Position in the argument of each element of the result, given the numbers
@@ -770,11 +770,12 @@ reduceRearrangeHandler order ReducePrimContext{..}
       Either.partitionEithers [ runExcept (tyNatSize tyConMap ty) | Right ty <- primArguments ]
   = do
     nonRep <- isUntranslatableType_not_poly (inferCoreTypeOf tyConMap arg)
+    constant <- shouldReduce (tfContext transformContext)
     let unknown = unknownParts declaredArgTy arg
     -- Selecting the elements makes copies of the unknown parts. So leave vectors
     -- of which all constructors are known to the evaluator, and first reduce the
     -- primitives in the argument.
-    if nonRep && not (null unknown) && not (any isReducible unknown)
+    if constant || (nonRep && not (null unknown) && not (any isReducible unknown))
        then (`mkTicks` primTicks) <$>
               reduceRearrange (order sizes) declaredArgTy declaredResTy termType arg
                 transformContext

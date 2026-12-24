@@ -1069,6 +1069,7 @@ runClashTest t3105Env = defaultMain
         ]
       , clashTestGroup "PrimitiveReductions"
         [ runTest "Lambda" def
+        , runTest "RearrangeConstant" def
         , runTest "ReplaceInt" def
         ]
       , clashTestGroup "RTree"
