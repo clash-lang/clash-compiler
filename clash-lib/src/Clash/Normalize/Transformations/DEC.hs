@@ -27,6 +27,7 @@
 -}
 
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecursiveDo #-}
 {-# LANGUAGE ViewPatterns #-}
@@ -78,7 +79,7 @@ import Clash.Core.Name (OccName, nameOcc)
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
   ( Alt, LetBinding, Pat(..), PrimInfo(..), Term(..), TickInfo(..)
-  , Bind (..), bindView, collectArgs, collectArgsTicks, mkApps, mkTicks, patIds, stripTicks)
+  , Bind (..), bindToList, bindView, collectArgs, collectArgsTicks, mkApps, mkTicks, patIds, stripTicks)
 import Clash.Core.TyCon (TyConMap, TyConName, tyConDataCons)
 import Clash.Core.Type
   ( Type, TypeView (..), coreView, isPolyFunTy, mkTyConApp, splitFunForallTy
@@ -167,9 +168,11 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
     -- that would be interesting to share out of the case-alternatives.
     (_,isCollected,collected) <- collectGlobals isCtx [] [] e
     tcm <- Lens.view tcCache
-    -- Filter those that are used at most once in every (nested) branch.
-    let disJoint = filter (canLift tcm) collected
-    if null disJoint
+    -- Lift those that are used at most once in every (nested) branch.
+    liftDisjoint tcm isCollected (filter (canLift tcm) collected)
+  where
+    liftDisjoint tcm isCollected disJoint =
+      if null disJoint
        then return e
        else do
          -- Create let-binders for all of the lifted expressions
@@ -212,8 +215,23 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
          -- clean-up unused let-binders. A lifted expression only refers to its
          -- own `_out` binder in such an unused let-binder.
          lb1 <- bottomupR $(asRewriteQ deadCode) ctx lb
-         changed lb1
-  where
+         -- The lifted expressions can depend on each other. For example, `f` and
+         -- `g` in `case b of {True -> f (g x); False -> g (f y)}`. Leave one
+         -- function of every such combinational loop in the alternatives.
+         --
+         -- TODO: This misses loops that also go through a recursive let-binding
+         -- around the case-expression, such as `f` and `t` in
+         -- `t = case b of {True -> (f x, y); False -> (y, f (fst t))}`.
+         case loopBreakers lb1 of
+           [] -> changed lb1
+           breakers -> liftDisjoint tcm isCollected
+             [d | (d,funOutId) <- zip disJoint funOutIds, funOutId `notElem` breakers]
+
+    loopBreakers = \case
+      Let (bindToList -> bs) _ ->
+        [i | Graph.CyclicSCC ((i,_):_) <- sccLetBindings bs]
+      _ -> []
+
     -- Functions and types that are bound inside the case-expression itself cannot
     -- be lifted out of it. Several alternatives can have calls of such a function,
     -- if they are copies of the same expression.
