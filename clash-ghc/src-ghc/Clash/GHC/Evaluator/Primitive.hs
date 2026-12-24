@@ -85,11 +85,13 @@ ghcPrimUnwind tcm p tys vs v [] m
   , Just i <- integerLiteral v
   = ghcUnwind (PrimVal p tys [Lit (NaturalLiteral n), Lit (IntegerLiteral (wrapUnsigned n i))]) m tcm
   | isUndefinedPrimVal v
+  , not (canIgnoreArgument p (length vs))
   = let tyArgs = map Right tys
         tmArgs = map (Left . valToTerm) (vs ++ [v])
     in  Just $ flip setTerm m $ TyApp (Prim NP.undefined) $
           applyTypeToArgs (Prim p) tcm (primType p) (tyArgs ++ tmArgs)
   | isUndefinedXPrimVal v
+  , not (canIgnoreArgument p (length vs))
   = let tyArgs = map Right tys
         tmArgs = map (Left . valToTerm) (vs ++ [v])
     in  Just $ flip setTerm m $ TyApp (Prim NP.undefinedX) $
@@ -101,11 +103,10 @@ ghcPrimUnwind tcm p tys vs v [e] m0
   -- Note [Lazy primitives]
   -- ~~~~~~~~~~~~~~~~~~~~~~
   --
-  -- Primitives are usually considered undefined when one of their arguments is
-  -- (unless they're unused). _Some_ primitives can still yield a result even
-  -- though one of their arguments is undefined. It turns out that all primitives
-  -- exhibiting this property happen to be "lazy" in their last argument. Thus,
-  -- all the cases can be covered by a match on [e] and their names:
+  -- Primitives are considered undefined when one of their arguments is. _Some_
+  -- primitives can still yield a result even though one of their arguments is
+  -- undefined. The primitives below are "lazy" in their last argument: their
+  -- rules get it unevaluated. See 'canIgnoreArgument' for the other ones.
   | primName p `elem` [  showt 'Clash.Sized.Vector.lazyV
                        , showt 'Clash.Sized.Vector.replicate
                        , "Clash.Sized.Vector.replace_int"
@@ -125,12 +126,22 @@ ghcPrimUnwind tcm p tys vs v [e] m0
 
 ghcPrimUnwind tcm p tys vs (collectValueTicks -> (v, ts)) (e:es) m
   | isUndefinedPrimVal v
+  , not (canIgnoreArgument p (length vs))
   = let tyArgs = map Right tys
         tmArgs = map (Left . valToTerm) (vs ++ [v]) ++ map Left (e:es)
     in  Just $ flip setTerm m $ TyApp (Prim NP.undefined) $
           applyTypeToArgs (Prim p) tcm (primType p) (tyArgs ++ tmArgs)
   | otherwise
   = Just . setTerm e $ stackPush (PrimApply p tys (vs ++ [foldr TickValue v ts]) es) m
+
+-- | Can the primitive still yield a result when its n-th argument, counted from
+-- zero, is undefined? If so, its evaluation rule gets the undefined argument.
+canIgnoreArgument :: PrimInfo -> Int -> Bool
+canIgnoreArgument p n = (primName p, n) `elem`
+  [ (showt '(Clash.Sized.Vector.++), 1)
+  , (showt 'Clash.Sized.Vector.foldr, 1)
+  , (showt 'Clash.Sized.Vector.iterateI, 2)
+  ]
 
 ghcPrimStep :: PrimStep
 ghcPrimStep tcm isSubj pInfo tys args mach =

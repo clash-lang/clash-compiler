@@ -914,6 +914,7 @@ runClashTest t3105Env = defaultMain
             , clashFlags=["-fclash-force-undefined1"]
             }
         , runTest "T3636_EvaluatorShadowedLet" def
+        , runTest "T3642_UnusedUndefinedArgument" def
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only
