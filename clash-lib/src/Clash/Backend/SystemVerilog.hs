@@ -341,6 +341,9 @@ normaliseType ty@(SP _ elTys)      = do
 normaliseType (CustomSP _ _dataRepr size elTys) = do
   Ap $ mapM_ ((tyCache %=) . HashSet.insert) [ty | (_, _, subTys) <- elTys, ty <- subTys]
   return (BitVector size)
+normaliseType (CustomProduct _ _dataRepr size _labels elTys) = do
+  Ap $ mapM_ ((tyCache %=) . HashSet.insert . snd) elTys
+  return (BitVector size)
 normaliseType ty@(Index _) = return (Unsigned (typeSize ty))
 normaliseType ty@(Sum _ _) = return (BitVector (typeSize ty))
 normaliseType ty@(CustomSum _ _ _ _) = return (BitVector (typeSize ty))
@@ -654,6 +657,7 @@ tyName (Unsigned n)          = "logic_vector_" <> int n
 tyName t@(Sum _ _)           = "logic_vector_" <> int (typeSize t)
 tyName t@(CustomSum _ _ _ _) = "logic_vector_" <> int (typeSize t)
 tyName t@(CustomSP _ _ _ _)  = "logic_vector_" <> int (typeSize t)
+tyName t@(CustomProduct {})  = "logic_vector_" <> int (typeSize t)
 tyName t@(Product nm _ _)      = do
   tN <- normaliseType t
   PP.pretty =<< Ap (makeCached tN nameCache prodName)
