@@ -27,7 +27,7 @@ import Clash.Core.HasType
 import Clash.Core.Name (Name(..))
 import Clash.Core.Subst (extendIdSubst, mkSubst, substTm)
 import Clash.Core.Term (Term(..), collectArgsTicks, mkApps, mkLams, mkTicks)
-import Clash.Core.Type (Type, mkPolyFunTy, splitFunForallTy)
+import Clash.Core.Type (Type, mkPolyFunTy, splitCoreFunForallTy)
 import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Util (Projections (..), shouldSplit)
 import Clash.Core.Var (Id, TyVar, Var (..), isGlobalId, mkLocalId)
@@ -73,10 +73,14 @@ separateArgumentsLambdaWorker ctx node b eb = do
 separateArgumentsSpineWorker :: HasCallStack => NormRewrite
 separateArgumentsSpineWorker (TransformContext is0 _) e@(collectArgsTicks -> (Var g, args, ticks))
   | isGlobalId g = do
+  tcm <- Lens.view tcCache
   -- We ensure that both the type of the global variable reference is updated
   -- to take into account the changed arguments, and that we apply the global
   -- function with the split apart arguments.
-  let (argTys0,resTy) = splitFunForallTy (coreTypeOf g)
+  --
+  -- Some arguments can be behind a newtype in the type of the function, so we
+  -- need to look through newtypes to get the types of all arguments.
+  let (argTys0,resTy) = splitCoreFunForallTy tcm (coreTypeOf g)
   (concat -> args1, Monoid.getAny -> hasChanged)
     <- listen (mapM (uncurry splitArg) (zip argTys0 args))
   if hasChanged then

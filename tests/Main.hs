@@ -666,6 +666,7 @@ runClashTest t3105Env = defaultMain
       , clashTestGroup "BoxedFunctions"
         [ runTest "DeadRecursiveBoxed" def{hdlSim=[]}
         , runTest "MapWithClockTuple" def
+        , runTest "OpaqueNewtypeOfFunction" def
         ]
       , clashTestGroup "CSignal"
         [ runTest "MAC" def{hdlSim=[]}
