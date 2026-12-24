@@ -653,6 +653,8 @@ shouldSplit
 shouldSplit tcm (tyView ->  TyConApp (nameOcc -> "Clash.Explicit.SimIO.SimIO") [tyArg]) =
   -- We also look through `SimIO` to find things like Files
   shouldSplit tcm tyArg
+-- Splitting a product with synthesis attributes would silently drop them
+shouldSplit _ (AnnType {}) = Nothing
 shouldSplit tcm ty = shouldSplit0 tcm (tyView (coreView tcm ty))
 
 -- | Worker of 'shouldSplit', works on 'TypeView' instead of 'Type'

@@ -425,6 +425,10 @@ runClashTest t3105Env = defaultMain
             hdlTargets=[VHDL]
           , expectClashFail=Just (def, "Cannot use attribute annotations on product types of top entities")
           }
+        , runTest "ProductWithClock" def{
+            hdlTargets=[VHDL]
+          , expectClashFail=Just (def, "Cannot use attribute annotations on product types of top entities")
+          }
         , runTest "ConflictingAttrTypes" def{
             hdlTargets=[VHDL]
           , expectClashFail=Just (def, "Synthesis attribute 'foo' was declared with conflicting types")
@@ -970,6 +974,7 @@ runClashTest t3105Env = defaultMain
             { clashFlags=["-fclash-aggressive-x-optimization"] }
         , runTest "T3650_PackUndefinedCall" def
         , outputTest "T3651_AnnotateRegSpecialize" def{hdlTargets=[Verilog]}
+        , runTest "T3652_AnnotatedDataType" def
         , runTest "T3653_SumTypePort" def
         , outputTest "T3654_SharedWithTopEntity" def{hdlTargets=[Verilog]}
         , runTest "T3655_RecordFieldInFunctionArgument" def
