@@ -850,6 +850,17 @@ lineToType b [(IndexType (Lit n))] =
 
 lineToType _ _ = error $ $(curLoc) ++ "Unexpected type manipulation"
 
+-- | Put parentheses around rendered HDL that starts with a minus sign.
+--
+-- XXX: Backends don't put parentheses around negative literals, so @-~ARG[0]@
+--      could end up as @--8'sd5@: a syntax error in (System)Verilog. Looking at
+--      the rendered text is a hack, we probably need a more principled way to
+--      render arguments.
+parenNegative :: Text -> Text
+parenNegative rendered
+  | "-" `Text.isPrefixOf` rendered = "(" <> rendered <> ")"
+  | otherwise = rendered
+
 -- | Give a context and a tagged hole (of a template), returns part of the
 -- context that matches the tag of the hole.
 renderTag :: Backend backend
@@ -861,16 +872,16 @@ renderTag b (Result)    = do
   fmap renderOneLine . getAp . expr False . fst $ bbResult "~RESULT" b
 renderTag b (Arg n)  = do
   let (e,_,_) = bbInputs b !! n
-  renderOneLine <$> getAp (expr True e)
+  parenNegative . renderOneLine <$> getAp (expr True e)
 
 renderTag b (Const n)  = do
   let (e,_,_) = bbInputs b !! n
-  renderOneLine <$> getAp (expr False e)
+  parenNegative . renderOneLine <$> getAp (expr False e)
 
 renderTag b t@(ArgGen k n)
   | k == bbLevel b
   , let (e,_,_) = bbInputs b !! n
-  = renderOneLine <$> getAp (expr False e)
+  = parenNegative . renderOneLine <$> getAp (expr False e)
   | otherwise
   = getAp (prettyElem t)
 

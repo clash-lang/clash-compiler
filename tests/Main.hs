@@ -660,6 +660,7 @@ runClashTest t3105Env = defaultMain
           , buildTargets=BuildSpecific ["testEnableTB", "testBoolTB"]
           }
         , outputTest "LITrendering" def{hdlTargets=[Verilog]}
+        , runTest "NegativeLiteralArguments" def{hdlTargets=[Verilog, SystemVerilog]}
         , runTest "T2117" def{
             clashFlags=["-fclash-aggressive-x-optimization-blackboxes"]
           , hdlTargets=[VHDL]
@@ -951,6 +952,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3623_IndexExpression" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "T3624_OperationInWiderExpression" def
         , runTest "T3625_SignedMinBoundLiteral" def
+        , runTest "T3626_NegateNegativeLiteral" def
         , runTest "T3627_ExpWidth" def
         , runTest "T3629_ReplaceDuplicatedValue" def
         , outputTest "T3629_ReplaceDuplicatedValue" def{hdlTargets=[Verilog]}
