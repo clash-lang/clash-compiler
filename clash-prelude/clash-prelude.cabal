@@ -265,6 +265,7 @@ Library
                       Clash.Signal.Delayed.Bundle
                       Clash.Signal.Internal
                       Clash.Signal.Internal.Ambiguous
+                      Clash.Signal.Internal.Name
                       Clash.Signal.Trace
 
                       Clash.Sized.BitVector
@@ -305,6 +306,7 @@ Library
                       Clash.Clocks.Internal
                       Clash.CPP
                       Clash.Signal.Bundle.Internal
+                      Clash.Signal.Internal.Reflection
                       Clash.Sized.Internal
                       Language.Haskell.TH.Compat
                       Paths_clash_prelude

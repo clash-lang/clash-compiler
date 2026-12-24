@@ -2719,7 +2719,7 @@ makeHDLWithFlags Proxy startAction optsRef dflags srcs = do
                   clashEnv
                   clashDesign
                   (Just backend)
-                  (ghcTypeToHWType iw)
+                  (ghcTypeToHWType (envDomainTCUs clashEnv) iw)
                   ghcEvaluator
                   evaluator
                   mainTopEntity

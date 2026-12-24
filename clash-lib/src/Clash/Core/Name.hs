@@ -36,10 +36,17 @@ import           Clash.Unique
 
 data Name a
   = Name
-  { nameSort :: NameSort
-  , nameOcc  :: !OccName
-  , nameUniq :: {-# UNPACK #-} !Unique
-  , nameLoc  :: !SrcSpan
+  { nameSort   :: NameSort
+  , nameOcc    :: !OccName
+  -- ^ Spelling used by Clash for display and primitive lookup. It can
+  -- include a module name and may change when Clash renames a binder.
+  , nameUniq   :: {-# UNPACK #-} !Unique
+  , nameLoc    :: !SrcSpan
+  , nameStable :: Text
+  -- ^ For names imported from GHC, the result of @nameStableString@.
+  -- For example, two external types with the same 'nameOcc' in different
+  -- packages have different unit identifiers here. Clash uses this spelling
+  -- for clock names that must agree with runtime type reflection.
   }
   deriving (Show,Generic,NFData,Binary)
 
@@ -58,8 +65,8 @@ instance Ord (Name a) where
 eqName :: Name a -> Name a -> Bool
 eqName n1 n2 = ordName n1 n2 == EQ
 
--- | Structural comparison on 'Name's: on top of the 'Ord' instance, which only
--- compares uniques, this compares every other field too.
+-- | Compare the unique, sort, occurrence and source span. The derived
+-- spelling in 'nameStable' does not participate in this comparison.
 --
 -- 'SrcSpan's are compared with 'leftmost_smallest', which treats all unhelpful
 -- spans alike, matching how they are hashed in "Clash.Core.Subst".
@@ -104,22 +111,24 @@ mkUnsafeName
   -> Text
   -> Unique
   -> Name a
-mkUnsafeName ns s i = Name ns s i noSrcSpan
+mkUnsafeName ns s i = Name ns s i noSrcSpan ("$unsafe" `append` s)
 
 mkUnsafeSystemName
   :: Text
   -> Unique
   -> Name a
-mkUnsafeSystemName s i = Name System s i noSrcSpan
+mkUnsafeSystemName s i = Name System s i noSrcSpan ("$unsafe" `append` s)
 
 mkUnsafeInternalName
   :: Text
   -> Unique
   -> Name a
-mkUnsafeInternalName s i = Name Internal ("c$" `append` s) i noSrcSpan
+mkUnsafeInternalName s i =
+  Name Internal ("c$" `append` s) i noSrcSpan ("$unsafe" `append` s)
 
 appendToName :: Name a -> Text -> Name a
-appendToName (Name sort nm uniq loc) s = Name Internal nm2 uniq loc
+appendToName (Name sort nm uniq loc sn) s = Name Internal nm2 uniq loc sn1
   where
     nm1 = case sort of {Internal -> nm; _ -> "c$" `append` nm}
     nm2 = nm1 `append` s
+    sn1 = sn `append` s
