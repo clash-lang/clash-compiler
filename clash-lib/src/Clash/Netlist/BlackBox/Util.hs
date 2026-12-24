@@ -262,10 +262,12 @@ extractLiterals = map (\case (e,_,_) -> e)
 setSym
   :: forall m
    . Id.IdentifierSetMonad m
-  => BlackBoxContext
+  => N.DeclarationType
+  -- ^ Should the returned declarations be concurrent or sequential?
+  -> BlackBoxContext
   -> BlackBoxTemplate
   -> m (BlackBoxTemplate,[N.Declaration])
-setSym bbCtx l = do
+setSym declType bbCtx l = do
     (a,(_,_,decls)) <- runStateT (mapM setSym' l) (IntMap.empty,HashMap.empty,IntMap.empty)
     return (a,concatMap snd (IntMap.elems decls))
   where
@@ -291,7 +293,7 @@ setSym bbCtx l = do
               let decls = case typeSize hwTy of
                     0 -> []
                     _ -> [N.NetDecl Nothing nm' hwTy
-                         ,N.Assignment nm' N.Cont e' -- TODO De-hardcode Cont
+                         ,N.Assignment nm' (N.declTypeUsage declType) e'
                          ]
               _3 %= (IntMap.insert i (Id.toText nm',decls))
               return (ToVar [Text (Id.toLazyText nm')] i)
@@ -559,7 +561,7 @@ renderElem b (Component (Decl n subN (l:ls))) = do
           N.BBFunction {} ->
             return templ1
           N.BBTemplate templ2 -> do
-            (templ3, templDecls) <- setSym b' templ2
+            (templ3, templDecls) <- setSym N.Concurrent b' templ2
             case templDecls of
               [] ->
                 return (N.BBTemplate templ3)

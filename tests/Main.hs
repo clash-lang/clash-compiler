@@ -912,6 +912,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3613" def
         , runTest "T3613b" def
         , runTest "T3613c" def
+        , runTest "T3623_IndexExpression" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "T3624_OperationInWiderExpression" def
         , runTest "T3625_SignedMinBoundLiteral" def
         , runTest "T3627_ExpWidth" def

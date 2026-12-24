@@ -392,7 +392,7 @@ mkNetDecl (id_,tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withT
       go _ _ = pure []
 
       go' pNm bbCtx nmD = do
-        (bbTempl, templDecl) <- prepareBlackBox pNm nmD bbCtx
+        (bbTempl, templDecl) <- prepareBlackBox Concurrent pNm nmD bbCtx
         case templDecl of
           [] ->
             return (BlackBoxE pNm [] [] [] bbTempl bbCtx False)

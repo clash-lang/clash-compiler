@@ -171,16 +171,18 @@ mkBlackBoxContext bbName declType resIds args@(lefts -> termArgs) = do
         return (im, [])
 
 prepareBlackBox
-  :: TextS.Text
+  :: DeclarationType
+  -- ^ Are we concurrent or sequential?
+  -> TextS.Text
   -> BlackBox
   -> BlackBoxContext
   -> NetlistMonad (BlackBox,[Declaration])
-prepareBlackBox _pNm templ bbCtx =
+prepareBlackBox declType _pNm templ bbCtx =
   case verifyBlackBoxContext bbCtx templ of
     Nothing -> do
       (t2,decls) <-
         onBlackBox
-          (fmap (first BBTemplate) . setSym bbCtx)
+          (fmap (first BBTemplate) . setSym declType bbCtx)
           (\bbName bbHash bbFunc -> pure (BBFunction bbName bbHash bbFunc, []))
           templ
       for_ decls goDecl
@@ -440,7 +442,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
           tcm <- Lens.view tcCache
           let (args1, resArgs) = splitMultiPrimArgs (multiPrimInfo' tcm pInfo) args
           (bbCtx, ctxDcls) <- mkBlackBoxContext (primName pInfo) declType resArgs args1
-          (templ, templDecl) <- prepareBlackBox name template bbCtx
+          (templ, templDecl) <- prepareBlackBox declType name template bbCtx
           let bbDecl = N.BlackBoxD name (libraries p) (imports p) (includes p) templ bbCtx
           return (Noop, ctxDcls ++ templDecl ++ tickDecls ++ [bbDecl])
         p@(P.BlackBox {template, name=pNm, kind,outputUsage}) ->
@@ -450,7 +452,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
               case resM of
                 Just (dst',dstNm,dstDecl) -> do
                   (bbCtx,ctxDcls)   <- mkBlackBoxContext (primName pInfo) declType [dst'] args
-                  (templ,templDecl) <- prepareBlackBox pNm template bbCtx
+                  (templ,templDecl) <- prepareBlackBox declType pNm template bbCtx
                   let bbDecl = N.BlackBoxD pNm (libraries p) (imports p)
                                            (includes p) templ bbCtx
                   declareUse outputUsage dstNm
@@ -461,7 +463,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                   -- TODO: We should probably 'mkBlackBoxContext' to accept empty lists
                   let dst1 = mkLocalId ty (mkUnsafeSystemName "__VOID_TDECL_NOOP__" 0)
                   (bbCtx,ctxDcls) <- mkBlackBoxContext (primName pInfo) declType [dst1] args
-                  (templ,templDecl) <- prepareBlackBox pNm template bbCtx
+                  (templ,templDecl) <- prepareBlackBox declType pNm template bbCtx
                   let bbDecl = N.BlackBoxD pNm (libraries p) (imports p)
                                            (includes p) templ bbCtx
                   return (Noop, ctxDcls ++ templDecl ++ tickDecls ++ [bbDecl])
@@ -475,7 +477,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                   case resM of
                     Just (dst',dstNm,dstDecl) -> do
                       (bbCtx,ctxDcls) <- mkBlackBoxContext (primName pInfo) declType [dst'] args
-                      (bbTempl,templDecl) <- prepareBlackBox pNm template bbCtx
+                      (bbTempl,templDecl) <- prepareBlackBox declType pNm template bbCtx
                       let bbE =  BlackBoxE pNm (libraries p) (imports p) (includes p) bbTempl bbCtx bbEParen
                       tmpAssgn <- case declType of
                         Concurrent -> contAssign dstNm bbE
@@ -487,7 +489,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                       -- TODO: We should probably 'mkBlackBoxContext' to accept empty lists
                       let dst1 = mkLocalId ty (mkUnsafeSystemName "__VOID_TEXPRD_NOOP__" 0)
                       (bbCtx,ctxDcls) <- mkBlackBoxContext (primName pInfo) declType [dst1] args
-                      (templ,templDecl) <- prepareBlackBox pNm template bbCtx
+                      (templ,templDecl) <- prepareBlackBox declType pNm template bbCtx
                       let bbDecl = N.BlackBoxD pNm (libraries p) (imports p)
                                                (includes p) templ bbCtx
                       return (Noop, ctxDcls ++ templDecl ++ tickDecls ++ [bbDecl])
@@ -499,7 +501,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                   case resM of
                     Just (dst',_,_) -> do
                       (bbCtx,ctxDcls)      <- mkBlackBoxContext (primName pInfo) declType [dst'] args
-                      (bbTempl,templDecl0) <- prepareBlackBox pNm template bbCtx
+                      (bbTempl,templDecl0) <- prepareBlackBox declType pNm template bbCtx
                       let templDecl1 = case primName pInfo of
                             "Clash.Sized.Internal.BitVector.fromInteger#"
                               | [N.Literal _ (NumLit _), N.Literal _ _, N.Literal _ _] <- extractLiterals bbCtx -> []
@@ -518,7 +520,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                       -- TODO: We should probably 'mkBlackBoxContext' to accept empty lists
                       let dst1 = mkLocalId ty (mkUnsafeSystemName "__VOID_TEXPRE_NOOP__" 0)
                       (bbCtx,ctxDcls) <- mkBlackBoxContext (primName pInfo) declType [dst1] args
-                      (templ,templDecl) <- prepareBlackBox pNm template bbCtx
+                      (templ,templDecl) <- prepareBlackBox declType pNm template bbCtx
                       let bbDecl = N.BlackBoxD pNm (libraries p) (imports p)
                                                (includes p) templ bbCtx
                       return (Noop, ctxDcls ++ templDecl ++ tickDecls ++ [bbDecl])
@@ -1278,7 +1280,7 @@ mkFunInput parentName declType resId e =
     Left (TDecl,outputUsage,libs,imps,inc,_,templ') -> do
       (l',templDecl)
         <- onBlackBox
-            (fmap (first BBTemplate) . setSym bbCtx)
+            (fmap (first BBTemplate) . setSym declType bbCtx)
             (\bbName bbHash bbFunc -> pure $ (BBFunction bbName bbHash bbFunc, []))
             templ'
       return ((Left l',outputUsage,libs,imps,inc,bbCtx),dcls ++ templDecl)
