@@ -793,6 +793,7 @@ runClashTest t3105Env = defaultMain
         , runTest "HeadM" def
         , runTest "MonomorphicTopEntity" def
         , runTest "Record" def
+        , runTest "SolvedTypeIndex" def
         , runTest "Tail" def
         , runTest "TailM" def
         , runTest "TailOfTail" def

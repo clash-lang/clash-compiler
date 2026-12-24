@@ -12,6 +12,7 @@ module Clash.Core.EqSolver where
 import Data.List.Extra (zipEqual)
 import Data.Maybe (catMaybes, mapMaybe)
 
+import Clash.Core.HasFreeVars (HasFreeVars(disjointFreeVars))
 import Clash.Core.Name (Name(nameUniq))
 import Clash.Core.Term
 import Clash.Core.TyCon
@@ -41,28 +42,25 @@ catSolutions = mapMaybe getSol
 
 -- | Solve given equations and return all non-absurd solutions
 solveNonAbsurds :: TyConMap -> VarSet -> [(Type, Type)] -> [(TyVar, Type)]
-solveNonAbsurds _tcm _ [] = []
-solveNonAbsurds tcm solveSet (eq:eqs) =
-  solved ++ solveNonAbsurds tcm solveSet eqs
- where
-  solvers = [pure . solveAdd solveSet, solveEq tcm solveSet]
-  solved = catSolutions (concat [s eq | s <- solvers])
+solveNonAbsurds tcm solveSet = catSolutions . concatMap (solveEq tcm solveSet)
 
 -- | Solve simple equalities such as:
 --
 --   * a ~ 3
 --   * 3 ~ a
+--   * a ~ SomeType 3
 --   * SomeType a b ~ SomeType 3 5
 --   * SomeType 3 5 ~ SomeType a b
 --   * SomeType a 5 ~ SomeType 3 b
+--   * SomeType (a + 2) ~ SomeType 5
 --
 solveEq :: TyConMap -> VarSet -> (Type, Type) -> [TypeEqSolution]
 solveEq tcm solveSet (coreView tcm -> left, coreView tcm -> right) =
   case (left, right) of
-    (VarTy tyVar, ConstTy {}) | elemVarSet tyVar solveSet ->
+    (VarTy tyVar, _) | tyVar `isSolvedBy` right ->
       -- a ~ 3
       [Solution (tyVar, right)]
-    (ConstTy {}, VarTy tyVar) | elemVarSet tyVar solveSet ->
+    (_, VarTy tyVar) | tyVar `isSolvedBy` left ->
       -- 3 ~ a
       [Solution (tyVar, left)]
     (ConstTy {}, ConstTy {}) ->
@@ -76,7 +74,8 @@ solveEq tcm solveSet (coreView tcm -> left, coreView tcm -> right) =
       -- all solvable type families. If we encounter one here that means the
       -- type family is stuck (and that we shouldn't compare it to anything!).
       if any (isTypeFamilyApplication tcm) [left, right] then
-        []
+        -- a + 2 ~ 5
+        [solveAdd solveSet (left, right)]
       else
         case (tyView left, tyView right) of
           (TyConApp leftNm leftTys, TyConApp rightNm rightTys) ->
@@ -85,8 +84,21 @@ solveEq tcm solveSet (coreView tcm -> left, coreView tcm -> right) =
               concat (map (solveEq tcm solveSet) (zipEqual leftTys rightTys))
             else
               [AbsurdSolution]
+          (FunTy leftArg leftRes, FunTy rightArg rightRes) ->
+            -- (a -> b) ~ (3 -> 5)
+            concatMap (solveEq tcm solveSet) [(leftArg, rightArg), (leftRes, rightRes)]
+          (TyConApp {}, FunTy {}) ->
+            -- Int ~ (a -> b)
+            [AbsurdSolution]
+          (FunTy {}, TyConApp {}) ->
+            [AbsurdSolution]
           _ ->
             []
+ where
+  -- Callers apply all solutions at once, so a solution can't mention variables
+  -- that are still to be solved. This also rules out @a ~ a@.
+  tyVar `isSolvedBy` ty =
+    elemVarSet tyVar solveSet && disjointFreeVars solveSet ty
 
 -- | Solve equations supported by @normalizeAdd@. See documentation of
 -- 'TypeEqSolution' to understand the return value.
@@ -156,10 +168,8 @@ isAbsurdEq
   -> VarSet -- ^ existential tvs
   -> (Type, Type)
   -> Bool
-isAbsurdEq tcm exts ((left0, right0)) =
-  case (coreView tcm left0, coreView tcm right0) of
-    (solveAdd exts -> AbsurdSolution) -> True
-    lr -> any (==AbsurdSolution) (solveEq tcm exts lr)
+isAbsurdEq tcm exts eq =
+  any (== AbsurdSolution) (solveEq tcm exts eq)
 
 -- | Get constraint equations
 patEqs
