@@ -1340,6 +1340,7 @@ runClashTest t3105Env = defaultMain
         , runTest "Minimum" def
         , runTest "MovingAvg" def{hdlSim=[]}
         , runTest "PatHOCon" def{hdlSim=[]}
+        , runTest "PolymorphicFunctions" def
         , runTest "Scatter" def
         , runTest "Split" def{hdlSim=[]}
         , runTest "ToList" def

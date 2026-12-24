@@ -26,12 +26,14 @@ module Clash.Normalize.Transformations.Reduce
 import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad.Trans.Except (runExcept)
+import Control.Monad.Writer (listen)
 import qualified Data.Either as Either
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.List.Extra as List
 import qualified Data.Maybe as Maybe
 import Data.Maybe (fromMaybe, listToMaybe)
+import qualified Data.Monoid as Monoid (Any(..))
 import Data.Text (Text)
 import GHC.Stack (HasCallStack)
 
@@ -201,18 +203,30 @@ reducePrimWorker c e _appFunction _appArgument
           Nothing -> return e
           Just handler -> do
             ultraArg <- Lens.view normalizeUltra
-            handler ReducePrimContext
+            -- The result of a primitive can be a (polymorphic) function that is
+            -- applied to further arguments. These don't concern the handlers.
+            let
+              primArity = length (fst (splitFunForallTy (primType p)))
+              (primArgs, extraArgs) = splitAt primArity args
+              (primApp, primAppTy, primResTy)
+                | null extraArgs = (e, eTy, resTy)
+                | otherwise =
+                    let app = mkApps (mkTicks (Prim p) ticks) primArgs
+                        appTy = inferCoreTypeOf tcm app
+                     in (app, appTy, snd (splitFunForallTy appTy))
+            (primApp1, Monoid.getAny -> isReduced) <- listen $ handler ReducePrimContext
               { transformContext = c
-              , originalTerm = e
+              , originalTerm = primApp
               , primInfo = p
-              , primArguments = args
+              , primArguments = primArgs
               , primTicks = ticks
               , tyConMap = tcm
               , ultra = ultraArg
-              , termType = eTy
-              , resultType = resTy
-              , resultTypeView = tv
+              , termType = primAppTy
+              , resultType = primResTy
+              , resultTypeView = tyView (coreView tcm primResTy)
               }
+            return (if isReduced then mkApps primApp1 extraArgs else e)
 
 reducePrimWorker _ e _ _ = return e
 {-# SCC reducePrimWorker #-}
