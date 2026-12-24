@@ -72,7 +72,7 @@ import Clash.Core.Name
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst
 import Clash.Core.Term
-  ( Term(..), TickInfo, collectArgs, collectArgsTicks, mkApps, mkTmApps, mkTicks, patIds, Bind(..)
+  ( Term(..), TickInfo(..), collectArgs, collectArgsTicks, mkApps, mkTmApps, mkTicks, patIds, Bind(..)
   , patVars, mkAbstraction, PrimInfo(..), WorkInfo(..), IsMultiPrim(..), PrimUnfolding(..))
 import Clash.Core.TermInfo (isLocalVar, isVar, isPolyFun)
 import Clash.Core.TyCon (TyConMap, tyConDataCons)
@@ -358,8 +358,10 @@ cache. Consider these applications which differ only by ticks:
 
 If one of these had been specialized, the other two would hit that term in the
 specialization cache, saving Clash from having to re-do work which is in effect
-the same. To preserve this behavior, we strip all ticks from the keys for the
-specialization cache, see 'specCacheKey'.
+the same. To preserve this behavior, we strip ticks from the keys for the
+specialization cache, see 'specCacheKey'. The exception is 'Attributes': these
+end up on a register in the HDL, so a function specialized on an argument with
+other attributes is a different function.
 
 TODO While this preserves the old behavior, the old behavior is likely not
 quite what we want. Using a value from the specialization cache may change the
@@ -384,8 +386,8 @@ specialization cache.
 -}
 
 -- | Prepare a term for use as a key in the specialization cache: strip all
--- ticks (see Note [ticks and specialization]) and replace small bignum
--- constants by literals (see Note [bignum literals and specialization]).
+-- ticks but attributes (see Note [ticks and specialization]) and replace small
+-- bignum constants by literals (see Note [bignum literals and specialization]).
 specCacheKey :: Term -> Term
 specCacheKey = go
  where
@@ -401,6 +403,7 @@ specCacheKey = go
   go (Let bs x) = Let (goBinds bs) (go x)
   go (Case x ty alts) = Case (go x) ty (fmap go <$> alts)
   go (Cast x a b) = Cast (go x) a b
+  go (Tick (Attributes ty attrs) x) = Tick (Attributes ty (go attrs)) (go x)
   go (Tick _ x) = go x
   go x = x
 

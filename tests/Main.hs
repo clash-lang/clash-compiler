@@ -930,6 +930,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3647_ManyDefinedConstantSubject" def
             { clashFlags=["-fclash-aggressive-x-optimization"] }
         , runTest "T3650_PackUndefinedCall" def
+        , outputTest "T3651_AnnotateRegSpecialize" def{hdlTargets=[Verilog]}
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only
