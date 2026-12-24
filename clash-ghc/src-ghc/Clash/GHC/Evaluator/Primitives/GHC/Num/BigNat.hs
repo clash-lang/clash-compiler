@@ -20,7 +20,10 @@ module Clash.GHC.Evaluator.Primitives.GHC.Num.BigNat
 
 import qualified Data.Primitive.ByteArray as BA
 import           Data.Text           (Text)
-import           GHC.Num.BigNat      (bigNatCompare, bigNatEq#)
+import GHC.Exts (Word (W#))
+import GHC.Num.BigNat
+  ( BigNat (unBigNat), bigNatClearBit#, bigNatCompare, bigNatComplementBit#
+  , bigNatEq#, bigNatFromWord#, bigNatSetBit#, bigNatZero)
 import GHC.Num.Integer (Integer (..))
 
 import           Clash.Core.Evaluator.Types
@@ -55,4 +58,31 @@ primitives =
              GT -> gtDc
       _ -> Nothing
 
+  , primStepEntry $(textNameLit 'GHC.Num.BigNat.bigNatZero) $ \case
+      PrimStepContext{..}
+        | TyConApp bigNatTcNm [] <- tyView ty
+        , Just bigNatTc <- UniqMap.lookup bigNatTcNm tcm
+        , [bigNatDc] <- tyConDataCons bigNatTc
+        -> reduce (App (Data bigNatDc) (Literal (ByteArrayLiteral (BA.ByteArray (unBigNat bigNatZero)))))
+      _ -> Nothing
+
+  , primStepEntry $(textNameLit 'GHC.Num.BigNat.bigNatFromWord#) $ \case
+      PrimStepContext{..}
+        | [Lit (WordLiteral (fromInteger -> W# w))] <- args
+        -> reduce (Literal (ByteArrayLiteral (BA.ByteArray (bigNatFromWord# w))))
+      _ -> Nothing
+
+  , bitEntry $(textNameLit 'GHC.Num.BigNat.bigNatSetBit#)
+      (\n i -> BA.ByteArray (bigNatSetBit# n i))
+  , bitEntry $(textNameLit 'GHC.Num.BigNat.bigNatClearBit#)
+      (\n i -> BA.ByteArray (bigNatClearBit# n i))
+  , bitEntry $(textNameLit 'GHC.Num.BigNat.bigNatComplementBit#)
+      (\n i -> BA.ByteArray (bigNatComplementBit# n i))
   ]
+ where
+  bitEntry name f = primStepEntry name $ \case
+    PrimStepContext{..}
+      | [ Lit (ByteArrayLiteral (BA.ByteArray n))
+        , Lit (WordLiteral (fromInteger -> W# i))] <- args
+      -> reduce (Literal (ByteArrayLiteral (f n i)))
+    _ -> Nothing

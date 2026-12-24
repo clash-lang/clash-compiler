@@ -9,8 +9,10 @@
 
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE TemplateHaskell #-}
+{-# LANGUAGE ViewPatterns #-}
 
 {-# OPTIONS_GHC -Wno-incomplete-uni-patterns #-}
 
@@ -18,8 +20,10 @@ module Clash.GHC.Evaluator.Primitives.GHC.Num.Natural
   ( primitives
   ) where
 
+import qualified Data.Primitive.ByteArray as BA
 import           Data.Text           (Text)
-import           GHC.Num.Natural     (naturalSubUnsafe)
+import GHC.Exts (Word (W#))
+import           GHC.Num.Natural     (naturalBit#, naturalFromBigNat#, naturalSubUnsafe)
 
 import           Clash.Core.Evaluator.Types
 import           Clash.Core.Literal  (Literal (..))
@@ -38,6 +42,18 @@ primitives =
          let nTy = snd (splitFunForallTy ty) in
          reduce (checkNaturalRange nTy [i, j] (\[i', j'] ->
           naturalToNaturalLiteral (naturalSubUnsafe i' j')))
+      _ -> Nothing
+
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalFromBigNat#) $ \case
+      PrimStepContext{..}
+        | [Lit (ByteArrayLiteral (BA.ByteArray n))] <- args
+        -> reduce (naturalToNaturalLiteral (naturalFromBigNat# n))
+      _ -> Nothing
+
+  , primStepEntry $(textNameLit 'GHC.Num.Natural.naturalBit#) $ \case
+      PrimStepContext{..}
+        | [Lit (WordLiteral (fromInteger -> W# i))] <- args
+        -> reduce (naturalToNaturalLiteral (naturalBit# i))
       _ -> Nothing
 
   , primStepEntry "GHC.Num.Natural.$wnaturalSignum" $ \case
