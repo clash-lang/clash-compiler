@@ -927,6 +927,8 @@ runClashTest t3105Env = defaultMain
         , runTest "T3642_UnusedUndefinedArgument" def
         , runTest "T3645_VScanToNil" def
         , runTest "T3646_VSelectLast" def
+        , runTest "T3647_ManyDefinedConstantSubject" def
+            { clashFlags=["-fclash-aggressive-x-optimization"] }
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only

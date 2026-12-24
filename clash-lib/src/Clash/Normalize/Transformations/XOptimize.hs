@@ -121,7 +121,8 @@ xOptimizeMany is subj ty defs@(d:ds)
   | isAnyDefault defs = changed (Case subj ty defs)
   | otherwise = do
       newAlt <- xOptimizeSingle is subj d
-      changed (Case subj ty $ ds <> [(DefaultPat, newAlt)])
+      -- In Core, default patterns always come first
+      changed (Case subj ty ((DefaultPat, newAlt) : ds))
  where
   isAnyDefault :: [Alt] -> Bool
   isAnyDefault = any ((== DefaultPat) . fst)
