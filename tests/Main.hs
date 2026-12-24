@@ -1134,6 +1134,9 @@ runClashTest t3105Env = defaultMain
           [ runTest "Blob" def
           ]
         , runTest "AndEnable" def
+        , runTest "ClockInTuple" def{hdlTargets=[VHDL]}
+        , outputTest "ClockInTuple" def{hdlTargets=[Verilog]}
+        , outputTest "ClocksResetSynchronizer" def{hdlTargets=[Verilog]}
         , runTest "Ram" def
         , clashTestGroup "Ram"
           [ runTest "RMultiTop" def

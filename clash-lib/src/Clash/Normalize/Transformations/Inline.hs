@@ -39,6 +39,7 @@ module Clash.Normalize.Transformations.Inline
   , inlineSmallWorker
   , inlineWorkFree
   , inlineWorkFreeWorker
+  , nameArgsAfterAliases
   ) where
 
 import qualified Control.Lens as Lens
@@ -73,7 +74,7 @@ import Clash.Core.Subst
 import qualified Clash.Core.Term as Term
 import Clash.Core.Term
   ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..), bindToList
-  , bindView, collectArgs, collectArgsTicks, collectTicks, mkApps , mkTicks
+  , bindView, collectArgs, collectArgsTicks, collectBndrs, collectTicks, mkApps, mkTicks
   , stripTicks)
 import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
 import Clash.Core.Type
@@ -144,7 +145,7 @@ bindConstantVarWorker
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
 bindConstantVarWorker ctx node bind body
   | Term.Rec xes <- bind
-  , renames <- userAliasRenames xes
+  , renames <- userAliasRenames (map fst xes) xes
   , not (nullVarEnv renames)
   = do
     -- See 'userAliasRenames'
@@ -233,11 +234,15 @@ bindConstantVarWorker ctx node bind body
 -- >   dSCL = register# ...
 -- > in ...
 --
--- We only rename variables bound in the same let-expression, as those are the
--- only binding sites we can see. When a variable has multiple user-named
--- aliases, the first one determines its name.
-userAliasRenames :: [(Id, Term)] -> VarEnv Id
-userAliasRenames xes =
+-- When a variable has multiple user-named aliases, the first one determines its
+-- name.
+userAliasRenames ::
+  -- | Variables that can be renamed, because we can see their binding sites
+  [Id] ->
+  -- | Let-bindings to look for aliases in
+  [(Id, Term)] ->
+  VarEnv Id
+userAliasRenames renamable xes =
   -- 'foldr', so that the first alias is inserted last and wins
   List.foldr (uncurry extendVarEnv) emptyVarEnv
   [ (v, v {varName = (varName v) {nameOcc = nameOcc (varName u), nameSort = User}})
@@ -245,10 +250,22 @@ userAliasRenames xes =
   , u /= v
   , nameSort (varName u) == User
   , nameSort (varName v) /= User
-  , v `elemVarSet` bound
+  , v `elemVarSet` renamableSet
   ]
  where
-  bound = mkVarSet (map fst xes)
+  renamableSet = mkVarSet renamable
+
+-- | Give arguments of a function with a name made up by the compiler the name of
+-- their user-named alias, see 'userAliasRenames'.
+nameArgsAfterAliases :: NormRewrite
+nameArgsAfterAliases _ e
+  | (binders, Let bind _) <- collectBndrs e
+  , renames <- userAliasRenames (lefts binders) (bindToList bind)
+  , not (nullVarEnv renames)
+  = changed (renameIds renames e)
+  | otherwise
+  = return e
+{-# SCC nameArgsAfterAliases #-}
 
 -- | Mark to track progress of 'reduceBindersCleanup'
 data Mark = Temp | Done | Rec

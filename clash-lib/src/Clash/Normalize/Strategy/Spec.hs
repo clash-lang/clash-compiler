@@ -73,8 +73,21 @@ normalizationSpec constantPropagationName =
                                   , named "letFlat" flattenLet
                                   ])
                  >-> rmDeadcode >-> letTL
+    -- 'separateArguments' leaves copies of the separated clocks behind. They
+    -- have to go: in VHDL, a copy of a clock is a delta cycle late, so its
+    -- registers see the new values of registers driven by the original clock.
+    -- The copies have the names the user gave to the parts of the original
+    -- argument, so give those to the new arguments before removing the copies.
+    -- This has to be repeated for nested products.
+    --
+    -- Don't use 'flattenLet' here. In a function that returns a clock and a reset,
+    -- it can move the logic of the reset into the constructor application. The
+    -- flattening stage then copies that logic to every use of the reset, see #3601.
     splitArgs  = topdown separateArguments !->
-                 bottomup caseCon
+                 repeatR (bottomup caseCon
+                          >-> pass "nameArgs" 'nameArgsAfterAliases
+                          >-> bindConst)
+                 >-> letTL
     bindSimIO  = topdown inlineSimIO
 
 
