@@ -308,6 +308,7 @@ workFreeValue = \case
   VNeutral _ -> pure False
   VThunk x _ -> do
     bindings <- fmap (fmap asTerm) . genvBindings <$> getGlobalEnv
-    isWorkFree workFreeCache bindings x
+    tcm <- getTyConMap
+    isWorkFree workFreeCache tcm bindings x
 
   _ -> pure True

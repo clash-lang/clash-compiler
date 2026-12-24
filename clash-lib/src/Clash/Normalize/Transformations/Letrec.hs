@@ -267,10 +267,11 @@ flattenLetWorker (TransformContext is0 _) (Let (bindView -> (binds, mkBind)) bod
                    emptyVarEnv (`unitVarEnv` (1 :: Int))
                    body
   (is2,binds1) <- second concat <$> List.mapAccumLM go is1 binds
+  tcm <- Lens.view tcCache
   bndrs <- Lens.use bindings
   e1WorkFree <-
     case binds1 of
-      [(_,e1)] -> isWorkFree workFreeBinders bndrs e1
+      [(_,e1)] -> isWorkFree workFreeBinders tcm bndrs e1
       _ -> pure (error "flattenLet: unreachable")
   case binds1 of
     -- inline binders into the body when there's only a single binder, and only
@@ -308,10 +309,11 @@ flattenLetWorker (TransformContext is0 _) (Let (bindView -> (binds, mkBind)) bod
                        emptyVarEnv (`unitVarEnv` (1 :: Int))
                        body2
           (srcTicks,nmTicks) = partitionTicks ticks
+      tcm <- Lens.view tcCache
       bndrs <- Lens.use bindings
       e2WorkFree <-
         case binds2 of
-          [(_,e2)] -> isWorkFree workFreeBinders bndrs e2
+          [(_,e2)] -> isWorkFree workFreeBinders tcm bndrs e2
           _ -> pure (error "flattenLet: unreachable")
       -- Distribute the name ticks of the let-expression over all the bindings
       (isN1,) . map (second (`mkTicks` nmTicks)) <$> case binds2 of

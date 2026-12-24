@@ -17,20 +17,41 @@ import Data.Text (Text)
 import Test.Tasty
 import Test.Tasty.HUnit
 
-import Clash.Core.Name (NameSort (User))
+import Clash.Core.Name (NameSort (User), nameUniq)
 import Clash.Core.Term
   ( IsMultiPrim (SingleResult), Pat (DefaultPat, LitPat), PrimInfo (..)
   , PrimUnfolding (NoUnfolding), Term (..), WorkInfo (WorkNever, WorkVariable)
   , mkTmApps )
 import Clash.Core.Literal (Literal (IntLiteral))
-import Clash.Core.Type (Type, mkFunTy)
+import Clash.Core.TyCon (AlgTyConRhs (NewTyCon), TyCon (..))
+import Clash.Core.TysPrim (liftedTypeKind)
+import Clash.Core.Type (Type, mkFunTy, mkTyConTy)
 import Clash.Core.VarEnv (emptyVarEnv)
+import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Rewrite.WorkFree (isWorkFree)
 
-import Test.Clash.Rewrite (intFunTy, intTy, intVar)
+import Test.Clash.Rewrite
+  (intFunTy, intTy, intTyCon, intVar, localId, mkDataCon, parseTyConName)
 
 workFree :: Term -> Bool
-workFree e = evalState (isWorkFree id emptyVarEnv e) emptyVarEnv
+workFree e = evalState (isWorkFree id tcm emptyVarEnv e) emptyVarEnv
+ where
+  tcm = UniqMap.fromList [(tyConName tc, tc) | tc <- [intTyCon, funcTyCon]]
+
+-- | @newtype Func = MkFunc (Int -> Int)@
+funcTyCon :: TyCon
+funcTyCon = AlgTyCon
+  { tyConUniq = nameUniq name
+  , tyConName = name
+  , tyConKind = liftedTypeKind
+  , tyConArity = 0
+  , algTcRhs = NewTyCon con ([], intFunTy 1)
+  , isClassTc = False
+  , tyConFamilyInst = Nothing
+  }
+ where
+  name = parseTyConName "Func"
+  con = mkDataCon "MkFunc" 3 [] [] [intFunTy 1] (mkTyConTy name)
 
 x, y :: Term
 x = intVar User "x" 1
@@ -68,4 +89,10 @@ tests =
     , testCase "primitive as an argument" $ do
         workFree multiply @?= True
         workFree (mkTmApps zipWith# [multiply, x, y]) @?= False
+
+      -- A function can do work when it is applied, also if its type is a newtype
+    , testCase "application of a newtype'd function" $ do
+        let f = Var (localId User "f" 3 (mkTyConTy (tyConName funcTyCon)))
+        workFree f @?= True
+        workFree (App f x) @?= False
     ]

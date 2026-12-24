@@ -74,8 +74,9 @@ argCastSpecWorker ctx node f (stripTicks -> Cast e' _ _)
  -- We can only push casts into global binders
  , (Var g, _) <- collectArgs f
  , isGlobalId g = do
+  tcm <- Lens.view tcCache
   bndrs <- Lens.use bindings
-  isWorkFree workFreeBinders bndrs e' >>= \case
+  isWorkFree workFreeBinders tcm bndrs e' >>= \case
     True -> specializeNode
     False -> warn >> specializeNode
  where

@@ -980,7 +980,7 @@ bindPureHeap tcm heap rw ctx0@(TransformContext is0 hist) e = do
         ty = inferCoreTypeOf tcm term
         nm = mkLocalId ty (mkUnsafeSystemName "x" uniq) -- See [Note: Name re-creation]
 
-    inlineTest bs _ (_, stripTicks -> e_) = isWorkFree workFreeBinders bs e_
+    inlineTest bs _ (_, stripTicks -> e_) = isWorkFree workFreeBinders tcm bs e_
 
 -- | Remove unused binders in given let-binding. Returns /Nothing/ if no unused
 -- binders were found.

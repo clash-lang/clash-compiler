@@ -216,8 +216,9 @@ appPropWorker ctx@(TransformContext is _) node = case node of
 
   go is0 (Lam v e) (Left arg:args) ticks = do
     setChanged
+    tcm <- Lens.view tcCache
     bndrs <- Lens.use bindings
-    orM [pure (isVar arg), isWorkFree workFreeBinders bndrs arg] >>= \case
+    orM [pure (isVar arg), isWorkFree workFreeBinders tcm bndrs arg] >>= \case
       True ->
         let subst = extendIdSubst (mkSubst is0) v arg in
         (`mkTicks` ticks) <$> go is0 (substTm "appProp.AppLam" subst e) args []
@@ -282,7 +283,7 @@ appPropWorker ctx@(TransformContext is _) node = case node of
     bndrs <- Lens.use bindings
     let argTy = inferCoreTypeOf tcm arg
         ty1   = applyFunTy tcm ty0 argTy
-    orM [pure (isVar arg), isWorkFree workFreeBinders bndrs arg] >>= \case
+    orM [pure (isVar arg), isWorkFree workFreeBinders tcm bndrs arg] >>= \case
       True -> do
         (ty2,ls1,args1) <- goCaseArg isA0 ty1 ls0 args0
         return (ty2,ls1,Left arg:args1)

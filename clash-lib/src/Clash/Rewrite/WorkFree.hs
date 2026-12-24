@@ -33,7 +33,7 @@ import Clash.Core.HasType
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
 import Clash.Core.TyCon (TyConMap)
-import Clash.Core.Type (isPolyFunTy, splitFunForallTy)
+import Clash.Core.Type (isPolyFunCoreTy, splitFunForallTy)
 import Clash.Core.Util
 import Clash.Core.Var (Id, isLocalId)
 import Clash.Core.VarEnv (VarEnv, lookupVarEnv)
@@ -46,17 +46,18 @@ import Clash.Util (makeCachedU)
 isWorkFreeBinder
   :: (HasCallStack, MonadState s m)
   => Lens' s (VarEnv Bool)
+  -> TyConMap
   -> BindingMap
   -> Id
   -> m Bool
-isWorkFreeBinder cache bndrs bndr =
+isWorkFreeBinder cache tcm bndrs bndr =
   makeCachedU bndr cache $
     case lookupVarEnv bndr bndrs of
       Nothing -> error ("isWorkFreeBinder: couldn't find binder: " ++ showPpr bndr)
       Just (bindingTerm -> t) ->
         if bndr `globalIdOccursIn` t
         then pure False
-        else isWorkFree cache bndrs t
+        else isWorkFree cache tcm bndrs t
 
 {-# INLINABLE isWorkFree #-}
 -- | Determine whether a term does any work, i.e. adds to the size of the
@@ -67,10 +68,11 @@ isWorkFree
   :: forall s m
    . (HasCallStack, MonadState s m)
   => Lens' s (VarEnv Bool)
+  -> TyConMap
   -> BindingMap
   -> Term
   -> m Bool
-isWorkFree cache bndrs = go True
+isWorkFree cache tcm bndrs = go True
  where
   -- If we are in the outermost level of a term (i.e. not checking a subterm)
   -- then a term is work free if it simply refers to a local variable. This
@@ -91,12 +93,14 @@ isWorkFree cache bndrs = go True
         -- isWorkFree with all the local FVs of the term being checked. PE
         -- would need to be changed to know the FVs of global binders first.
         --
-        | isPolyFunTy (coreTypeOf i) ->
-            pure (isLocalId i && isOutermost && null args)
+        | isLocalId i, isOutermost, null args ->
+            pure True
+        | isPolyFunCoreTy tcm (coreTypeOf i) ->
+            pure False
         | isLocalId i ->
             pure True
         | otherwise ->
-            andM [isWorkFreeBinder cache bndrs i, allM goArg args]
+            andM [isWorkFreeBinder cache tcm bndrs i, allM goArg args]
 
       Data _ -> allM goArg args
       Literal _ -> pure True

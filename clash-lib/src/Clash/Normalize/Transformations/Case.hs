@@ -287,7 +287,7 @@ caseCon' ctx@(TransformContext is0 _) e subj ty alts = do
       -- the circuit larger than needed if we were to duplicate that argument.
       newBinder (isN0, substN) (x, arg) = do
         bndrs <- Lens.use bindings
-        isWorkFree workFreeBinders bndrs arg >>= \case
+        isWorkFree workFreeBinders tcm bndrs arg >>= \case
           True -> pure ((isN0, (x, arg):substN), Nothing)
           False ->
             let
