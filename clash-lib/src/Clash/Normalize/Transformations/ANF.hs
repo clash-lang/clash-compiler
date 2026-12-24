@@ -51,7 +51,7 @@ import Clash.Core.Term
 import Clash.Core.TermInfo (isCon, isLocalVar, isPrim, isVar)
 import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Type (Type, TypeView(..), coreView, tyView)
-import Clash.Core.Util (mkSelectorCase)
+import Clash.Core.Util (mkSelectorCase, mkWildValBinder)
 import Clash.Core.Var (Id)
 import Clash.Core.VarEnv
   ( InScopeSet, VarSet, differenceVarSet, elemVarSet, eltsVarSet
@@ -375,7 +375,14 @@ collectANF ctx (Case subj ty alts) = do
         then do
           -- See Note [ANF InScopeSet]
           tellBinders patSels
-          return alt
+          if isSimIOAlt
+            then do
+              -- The alternative stays in place. Give the pattern other
+              -- variables, so that it refers to the let-bound projections.
+              is1 <- Lens.use _2
+              wilds <- lift (mapM (mkWildValBinder is1 . coreTypeOf) xs)
+              return (DataPat dc exts wilds,altExpr)
+            else return alt
         else do
           tcm <- Lens.view tcCache
           -- See Note [ANF InScopeSet]

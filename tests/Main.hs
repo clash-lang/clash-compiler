@@ -1247,6 +1247,7 @@ runClashTest t3105Env = defaultMain
            in runTest "Test00" _opts
         , runTest "HelperCalledTwice" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "NestedState" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "PatternVariable" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "CaseArgument" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         ]
       , clashTestGroup "SynthesisAttributes"
