@@ -370,6 +370,10 @@ runClashTest t3105Env = defaultMain
             hdlTargets=[Verilog]
           , expectClashFail=Just (def, "Callgraph after normalization contains following recursive components:")
           }
+        , runTest "T3649_RecursionImplicitParameter" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Callgraph after normalization contains following recursive components:")
+          }
         ]
       , clashTestGroup "PrimitiveGuards"
         [ runTest "DontTranslate" def{
