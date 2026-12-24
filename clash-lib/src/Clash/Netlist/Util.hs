@@ -40,6 +40,7 @@ import           Data.Char               (ord)
 import           Data.Either             (partitionEithers)
 import           Data.Foldable           (Foldable(toList))
 import           Data.Functor            (($>))
+import qualified Data.Graph              as Graph
 import           Data.Hashable           (Hashable)
 import           Data.HashMap.Strict     (HashMap)
 import qualified Data.HashMap.Strict     as HashMap
@@ -103,7 +104,7 @@ import           Clash.Core.Type
   (LitTy (..), Type (..), TyVar, TypeView (..), coreView, coreView1, normalizeType,
    splitCoreFunForallTy, splitTyConAppM, stripAnnTypes, tyView)
 import           Clash.Core.Util
-  (splitShouldSplit, substArgTys, tyLitShow)
+  (sccLetBindings, splitShouldSplit, substArgTys, tyLitShow)
 import           Clash.Core.Var
   (Id, Var (..), mkLocalId, modifyVarName)
 import           Clash.Core.VarEnv
@@ -870,6 +871,30 @@ mkUniqueNormalized is0 topMM (args, binds, res) = do
       (bndrs1, substArgs1) <- mkUnique substArgs bndrs
       let binds1 = zip bndrs1 (map (substTm "mkUniqueNormalized2" substArgs1) exprs)
       return (wereVoids, iports, iwrappers, [], [], binds1, Nothing)
+
+-- | Order let-bindings such that every variable is assigned before it is read.
+-- Needed for sequential HDL, as it executes its statements in order. Fails if
+-- there is no such order.
+sortSequentialBindings :: [LetBinding] -> NetlistMonad [LetBinding]
+sortSequentialBindings = traverse acyclic . sccLetBindings
+ where
+  acyclic = \case
+    Graph.AcyclicSCC bind -> pure bind
+    Graph.CyclicSCC binds -> do
+      (_, sp) <- Lens.use curCompNm
+      throw (ClashException sp ($(curLoc) ++ "\n" ++ [I.i|
+        Can't generate sequential HDL for variables that are defined in terms of
+        each other:
+
+          #{showPpr (map fst binds)}
+
+        The function given to 'mealyIO' is translated to a list of assignments
+        that are executed in order, but there's no order in which every variable
+        is assigned before it is used.
+
+        If this is a vector whose elements depend on each other, define its
+        elements as separate variables.
+      |]) Nothing)
 
 -- | Produce a 'Just' when predicate is True, else Nothing
 orNothing :: Bool -> a -> Maybe a

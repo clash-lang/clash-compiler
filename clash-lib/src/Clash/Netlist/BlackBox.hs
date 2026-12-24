@@ -79,8 +79,7 @@ import           Clash.Core.TermInfo
 import           Clash.Core.Type               as C
   (Type (..), ConstTy (..), TypeView (..), mkFunTy, splitFunTys, tyView)
 import           Clash.Core.TyCon              as C (TyConMap, tyConDataCons)
-import           Clash.Core.Util
-  (inverseTopSortLetBindings, splitShouldSplit)
+import           Clash.Core.Util               (splitShouldSplit)
 import           Clash.Core.Var                as V
   (Id, isGlobalId, mkLocalId, modifyVarName, varName, varType)
 import           Clash.Core.VarEnv
@@ -846,13 +845,14 @@ collectMealy
   -> NetlistMonad [Declaration]
 collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
   let (lefts -> args0,res0) = collectBndrs mealyFun
-      is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet res0 <>
+  bsN <- case res0 of
+    Let bsU _ -> sortSequentialBindings (bindToList bsU)
+    _ -> pure []
+  let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet res0 <>
                           Lens.foldMapOf freeIds unitVarSet mealyInit <>
                           Lens.foldMapOf freeIds unitVarSet mealyIn)
-      -- Given that we're creating a sequential list of statements from the
-      -- let-bindings, make sure that everything is inverse topologically sorted
       (bs,res) = case res0 of
-        Let (bindToList -> bsU) e | let bsN = inverseTopSortLetBindings bsU -> case e of
+        Let _ e -> case e of
           C.Var resN -> (bsN,resN)
           _ ->
             let u = case dst of
@@ -999,7 +999,7 @@ collectBindIO dst (m:Lam x q@e:_) = do
   let qS = substTm "collectBindIO1" subst q
   case splitNormalized tcm qS of
     Right (args,bs0,res) -> do
-      let bs = inverseTopSortLetBindings bs0
+      bs <- sortSequentialBindings bs0
       let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet qS)
       normE <- mkUniqueNormalized is0 Nothing (args,bs,res)
       case normE of
@@ -1020,7 +1020,7 @@ collectBindIO dst (m:Lam x q@e:_) = do
  where
   collectAction tcm = case splitNormalized tcm m of
     Right (args,bs0,res) -> do
-      let bs = inverseTopSortLetBindings bs0
+      bs <- sortSequentialBindings bs0
       let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet m)
       normE <- mkUniqueNormalized is0 Nothing (args,(x,m):bs,res)
       case normE of

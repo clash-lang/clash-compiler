@@ -399,7 +399,11 @@ runClashTest t3105Env = defaultMain
           }
         ]
       , clashTestGroup "SimIO"
-        [ runTest "SelectRegister" def{
+        [ runTest "CyclicVector" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Can't generate sequential HDL for variables that are defined in terms of")
+          }
+        , runTest "SelectRegister" def{
             hdlTargets=[Verilog]
           , expectClashFail=Just (def, "Can't select a register, or a value that contains one, at run time")
           }
