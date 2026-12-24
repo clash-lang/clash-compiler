@@ -75,7 +75,7 @@ import           Clash.Core.VarEnv
    uniqAway, uniqAway', mapVarEnv, unitVarSet, emptyVarEnv,
    mkVarEnv, eltsVarSet, elemVarEnv, lookupVarEnv, extendVarEnv, elemVarSet,
    VarSet, delVarEnvList, differenceVarEnv, emptyVarSet, extendVarEnvList, extendVarSet,
-   mkVarSet, nullVarEnv)
+   mkVarSet, notElemVarSet, nullVarEnv)
 import           Clash.Data.UniqMap (UniqMap)
 import qualified Clash.Data.UniqMap as UniqMap
 import           Clash.Debug
@@ -721,10 +721,11 @@ liftBinding (var@Id {varName = idName} ,e) = do
       newBody = mkTyLams (mkLams e' boundFVs) boundFTVs
 
   -- Check if an alpha-equivalent global binder already exists
-  aeqExisting <- (UniqMap.elems . UniqMap.filter ((`aeqTerm` newBody) . bindingTerm)) <$> Lens.use bindings
+  aeqExisting <- findAlphaEquivalentBinder newBody
   case aeqExisting of
     -- If it doesn't, create a new binder
-    [] -> do -- Add the created function to the list of global bindings
+    Nothing -> do
+             -- Add the created function to the list of global bindings
              let r = newBodyId `globalIdOccursIn` newBody
              bindings %= UniqMap.insert newBodyNm
                                     -- We mark this function as internal so that
@@ -739,14 +740,29 @@ liftBinding (var@Id {varName = idName} ,e) = do
              -- Return the new binder
              return (var, newExpr)
     -- If it does, use the existing binder
-    (b:_) ->
+    Just b ->
       let newExpr' = mkTmApps
-                      (mkTyApps (Var $ bindingId b)
+                      (mkTyApps (Var b)
                                 (map VarTy boundFTVs))
                       (map Var boundFVs)
       in  return (var, newExpr')
 
 liftBinding _ = error $ $(curLoc) ++ "liftBinding: invalid core, expr bound to tyvar"
+
+-- | Find an existing global binder that is alpha-equivalent to a new function.
+--
+-- Skips top entities. Their HDL is generated separately, and the dependencies
+-- in the manifest are determined before normalization, so normalization can't
+-- add references to them.
+findAlphaEquivalentBinder ::
+  -- | Definition of the new function
+  Term ->
+  RewriteMonad extra (Maybe Id)
+findAlphaEquivalentBinder body = do
+  topEnts <- Lens.view topEntities
+  let matches b =
+        bindingTerm b `aeqTerm` body && bindingId b `notElemVarSet` topEnts
+  fmap bindingId . List.find matches . UniqMap.elems <$> Lens.use bindings
 
 -- | Make a global function for a name-term tuple
 mkFunction

@@ -932,6 +932,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3650_PackUndefinedCall" def
         , outputTest "T3651_AnnotateRegSpecialize" def{hdlTargets=[Verilog]}
         , runTest "T3653_SumTypePort" def
+        , outputTest "T3654_SharedWithTopEntity" def{hdlTargets=[Verilog]}
         , runTest "T3655_RecordFieldInFunctionArgument" def
         ] <>
         if compiledWith == Cabal then

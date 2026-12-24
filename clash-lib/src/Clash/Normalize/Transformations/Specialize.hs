@@ -97,8 +97,8 @@ import Clash.Rewrite.Types
   ( TransformContext(..), bindings, censor, curFun, extra, tcCache
   , workFreeBinders, debugOpts, topEntities, specializationLimit)
 import Clash.Rewrite.Util
-  ( mkBinderFor, mkDerivedName, mkFunction, mkTmBinderFor, setChanged, changed
-  , evalPrim, isUntranslatableType, normalizeTermTypes, normalizeId)
+  ( findAlphaEquivalentBinder, mkBinderFor, mkDerivedName, mkFunction, mkTmBinderFor
+  , setChanged, changed, evalPrim, isUntranslatableType, normalizeTermTypes, normalizeId)
 import Clash.Rewrite.WorkFree (isWorkFree)
 import Clash.Normalize.Types
   ( NormRewrite, NormalizeSession, specialisationCache, specialisationHistory)
@@ -600,12 +600,13 @@ specialize' _ctx _ (appE,args,ticks) (Left specArg) = do
       newBody = mkAbstraction specArg specBndrs
   -- See if there's an existing binder that's alpha-equivalent to the
   -- specialized function
-  existing <- UniqMap.filter ((`aeqTerm` newBody) . bindingTerm) <$> Lens.use bindings
+  existing <- findAlphaEquivalentBinder newBody
   -- Create a new function if an alpha-equivalent binder doesn't exist
-  newf <- case UniqMap.elems existing of
-    [] -> do (cf,sp) <- Lens.use curFun
-             mkFunction (appendToName (varName cf) "_specF") sp NoUserInlinePrag newBody
-    (b:_) -> return (bindingId b)
+  newf <- case existing of
+    Nothing -> do
+      (cf,sp) <- Lens.use curFun
+      mkFunction (appendToName (varName cf) "_specF") sp NoUserInlinePrag newBody
+    Just f -> return f
   -- Create specialized argument
   let newArg  = Left $ mkApps (Var newf) specVars
   -- Use specialized argument
