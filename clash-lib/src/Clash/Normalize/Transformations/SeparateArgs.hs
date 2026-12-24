@@ -81,7 +81,9 @@ separateArgumentsSpineWorker (TransformContext is0 _) e@(collectArgsTicks -> (Va
     <- listen (mapM (uncurry splitArg) (zip argTys0 args))
   if hasChanged then
     let (argTys1,args2) = unzip args1
-        gTy = mkPolyFunTy resTy argTys1
+        -- 'g' can be partially applied, for example as an argument of 'map'
+        missingArgTys = drop (length args) argTys0
+        gTy = mkPolyFunTy resTy (argTys1 ++ missingArgTys)
     in  return (mkApps (mkTicks (Var g {varType = gTy}) ticks) args2)
   else
     return e
