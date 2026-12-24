@@ -34,14 +34,14 @@ import           Control.Monad.Reader             (runReaderT)
 import           Control.Monad.State.Strict       (State, runStateT, runState)
 import           Data.Bifunctor                   (first, second)
 import           Data.Char                        (ord)
-import           Data.Either                      (partitionEithers, rights)
+import           Data.Either                      (lefts, partitionEithers, rights)
 import           Data.Foldable                    (foldlM)
 import           Data.List                        (elemIndex, partition)
 import           Data.List.Extra                  (zipEqual)
 import           Data.List.NonEmpty               (NonEmpty (..))
 import qualified Data.List.NonEmpty.Extra         as NE
 import           Data.Maybe
-  (listToMaybe, fromMaybe)
+  (fromMaybe, isJust, listToMaybe)
 import qualified Data.Map.Ordered                 as OMap
 import qualified Data.Set                         as Set
 import qualified Data.Text                        as StrictText
@@ -72,7 +72,7 @@ import           Clash.Core.Type
   (Type (..), coreView1, splitFunForallTy, splitCoreFunForallTy)
 import           Clash.Core.TyCon                 (TyConMap)
 import           Clash.Core.TysPrim               (integerPrimTy, naturalPrimTy)
-import           Clash.Core.Util                  (splitShouldSplit)
+import           Clash.Core.Util                  (shouldSplit, splitShouldSplit)
 import           Clash.Core.Var                   (Id, Var (..), isGlobalId)
 import           Clash.Core.VarEnv
   (VarEnv, emptyInScopeSet, emptyVarEnv, extendInScopeSetList, extendVarEnv,
@@ -1164,9 +1164,10 @@ mkDcApplication declType [dstHType] bndr dc args = do
         error $ $(curLoc) ++ "mkDcApplication undefined for: " ++ show (dstHType,dc,args,argHWTys)
 
 -- Handle MultiId assignment
-mkDcApplication declType dstHTypes (MultiId argNms) _ args = do
+mkDcApplication declType dstHTypes (MultiId argNms) dc args0 = do
   tcm                 <- Lens.view tcCache
-  let argTys          = map (inferCoreTypeOf tcm) args
+  let args            = splitConArgs tcm dc args0
+      argTys          = map (inferCoreTypeOf tcm) args
   argHWTys            <- mapM coreTypeToHWTypeM' argTys
   -- Filter out the arguments of hwtype `Void` and only translate
   -- them to the intermediate HDL afterwards
@@ -1191,3 +1192,22 @@ mkDcApplication declType dstHTypes (MultiId argNms) _ args = do
     error "internal error"
 
 mkDcApplication _ _ _ _ _ = error "internal error"
+
+-- | Split the arguments of a constructor of a type that 'shouldSplit' the same
+-- way as 'splitShouldSplit' splits that type: products inside the product are
+-- split too, and a vector is split into its elements.
+splitConArgs :: HasCallStack => TyConMap -> DataCon -> [Term] -> [Term]
+splitConArgs tcm = go
+ where
+  go dc args = case nameOcc (dcName dc) of
+    "Clash.Sized.Vector.Nil" -> []
+    "Clash.Sized.Vector.Cons" | [_co, x, xs] <- args -> splitArg x <> splitCon xs
+    _ -> concatMap splitArg args
+
+  splitArg arg
+    | isJust (shouldSplit tcm (inferCoreTypeOf tcm arg)) = splitCon arg
+    | otherwise = [arg]
+
+  splitCon tm = case collectArgs tm of
+    (Data dc, args) -> go dc (lefts args)
+    _ -> error $ $(curLoc) ++ "Not a constructor application: " ++ showPpr tm
