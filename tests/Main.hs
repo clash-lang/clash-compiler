@@ -544,11 +544,13 @@ runClashTest t3105Env = defaultMain
         [ runTest "AES" def{hdlSim=[]}
         , runTest "BangData" def{hdlSim=[]}
         , runTest "CaseOfErr" def{hdlTargets=[VHDL],hdlSim=[]}
+        , runTest "ConstantInDroppedBranch" def{hdlSim=[]}
         , runTest "Trace" def{hdlSim=[]}
         , runTest "DerivedEqNonRepresentable" def
         , runTest "DivMod" def{hdlSim=[]}
         , runTest "DivZero" def
         , runTest "LambdaDrop" def{hdlSim=[]}
+        , runTest "LargeConstantArgument" def{hdlSim=[]}
         , runTest "IrrefError" def{hdlSim=[]}
         , outputTest "NameInlining" def
         , runTest "NameInstance" def{hdlSim=[]}
@@ -958,6 +960,7 @@ runClashTest t3105Env = defaultMain
         , outputTest "T3640_HiddenStateRegister" def{hdlTargets=[Verilog], hdlSim=[]}
         , outputTest "T3640_HiddenStateRegisterChain" def{hdlTargets=[Verilog], hdlSim=[]}
         , outputTest "T3640_HiddenStateRegisterRankN" def{hdlTargets=[Verilog], hdlSim=[]}
+        , runTest "T3641_ConstantChain" def{hdlSim=[]}
         , runTest "T3642_UnusedUndefinedArgument" def
         , runTest "T3645_VScanToNil" def
         , runTest "T3646_VSelectLast" def

@@ -171,6 +171,10 @@ Through experimentation we've learned the following:
    On large designs we've measured that dominates; hoisting them out was worth
    ~30%. See #3338.
 
+   'bindConstantVar' is the exception: it evaluates constants that are used
+   more than once, but only right before it inlines them, so it doesn't
+   evaluate them again and again.
+
 2. There should be exactly two traversals per round, and the bottom-up one has
    to come first.
 

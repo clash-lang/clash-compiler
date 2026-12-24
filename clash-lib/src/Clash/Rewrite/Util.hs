@@ -469,22 +469,39 @@ inlineBinders
   -> Bind Term
   -> Term
   -> RewriteMonad extra Term
-inlineBinders condition (TransformContext inScope0 _) expr (NonRec i x) res
+inlineBinders = inlineBindersWith (return . snd)
+
+-- | Like 'inlineBinders', but rewrites the bindings that have the property
+-- before it inlines them.
+inlineBindersWith
+  :: (LetBinding -> RewriteMonad extra Term)
+  -- ^ Rewrite for the bindings to inline
+  -> (Term -> LetBinding -> RewriteMonad extra Bool)
+  -- ^ Property test
+  -> TransformContext
+  -> Term
+  -- ^ The let-expression
+  -> Bind Term
+  -> Term
+  -> RewriteMonad extra Term
+inlineBindersWith rewrite condition (TransformContext inScope0 _) expr (NonRec i x) res
   -- Substitution would be a no-op for a binder that does not occur in the
   -- body, so the (potentially expensive) property test can be skipped.
   | notElemFreeVars i res = changed res
   | otherwise = do
       inline <- condition expr (i, x)
 
-      if inline then
+      if inline then do
+        x1 <- rewrite (i, x)
         let inScope1 = extendInScopeSet inScope0 i
-            subst = extendIdSubst (mkSubst inScope1) i x
-         in changed (substTm "inlineBinders" subst res)
+            subst = extendIdSubst (mkSubst inScope1) i x1
+        changed (substTm "inlineBinders" subst res)
       else
         return expr
 
-inlineBinders condition (TransformContext inScope0 _) expr (Rec xes) res = do
-  (toInline,toKeep) <- partitionM (condition expr) xes
+inlineBindersWith rewrite condition (TransformContext inScope0 _) expr (Rec xes) res = do
+  (toInline0,toKeep) <- partitionM (condition expr) xes
+  toInline <- traverse (\b@(i, _) -> (,) i <$> rewrite b) toInline0
   case toInline of
     [] -> return expr
     _  -> do

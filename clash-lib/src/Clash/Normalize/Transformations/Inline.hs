@@ -72,7 +72,7 @@ import Clash.Core.Pretty (PrettyOptions(..), showPpr, showPpr')
 import Clash.Core.Subst
 import qualified Clash.Core.Term as Term
 import Clash.Core.Term
-  ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..)
+  ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..), bindToList
   , bindView, collectArgs, collectArgsTicks, collectTicks, mkApps , mkTicks
   , stripTicks)
 import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
@@ -98,8 +98,8 @@ import Clash.Rewrite.Types
   , inlineConstantLimit, inlineFunctionLimit, inlineLimit
   , inlineWFCacheLimit, primitives, workFreeBinders)
 import Clash.Rewrite.Util
-  ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
-  , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
+  ( changed, evalPrim, inlineBinders, inlineBindersWith, inlineOrLiftBinders
+  , isJoinPointIn, isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
 import Clash.Rewrite.WorkFree (isWorkFree, isWorkFreeIsh)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Normalize.Util
@@ -150,11 +150,33 @@ bindConstantVarWorker ctx node bind body
     -- See 'userAliasRenames'
     let node1 = renameIds renames node
     case node1 of
-      Let bind1 body1 -> changed =<< inlineBinders test ctx node1 bind1 body1
+      Let bind1 body1 -> changed =<< inlineConstants node1 bind1 body1
       _ -> error "bindConstantVar: renaming changed the shape of a let-expression"
   | otherwise
-  = inlineBinders test ctx node bind body
+  = inlineConstants node bind body
   where
+    inlineConstants node0 bind0 body0 =
+      inlineBindersWith (evalConstant uses) test ctx node0 bind0 body0
+     where
+      uses = List.foldl' (unionVarEnvWith (+)) (countFreeOccurances body0)
+               (map (countFreeOccurances . snd) (bindToList bind0))
+
+    -- Evaluate a constant before copying it to more than one place. Otherwise,
+    -- a chain of constants that use the previous one twice grows exponentially.
+    -- A constant that is used once is left to 'reduceConst', as it might be in
+    -- a branch that gets dropped.
+    evalConstant uses (i, e)
+      | Maybe.fromMaybe 0 (lookupVarEnv i uses) > 1 = evalPrims e
+      | otherwise = return e
+
+    evalPrims e
+      | (Prim _, _:_) <- collectArgs e = evalPrim ctx e
+      | otherwise = case e of
+          App f x -> App <$> evalPrims f <*> evalPrims x
+          TyApp f ty -> (`TyApp` ty) <$> evalPrims f
+          Tick t e1 -> Tick t <$> evalPrims e1
+          _ -> return e
+
     TransformContext _ ctxFrames = ctx
     -- Variables bound by let-expressions enclosing this one
     enclosingLetBound = mkVarSet $ concat

@@ -213,7 +213,8 @@ isWorkFreeIsh tcm e =
           WorkVariable -> all isConstantArg args
           _            -> all isWorkFreeIshArg args
 
-        (Lam _ _, _)       -> isClosed e
+        -- An applied lambda might do work, it needs to be reduced first
+        (Lam _ _, [])      -> isClosed e
         (Literal _,_)      -> True
         _                  -> False
  where
