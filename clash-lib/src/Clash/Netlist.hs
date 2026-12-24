@@ -317,7 +317,7 @@ mkNetDecl :: (Id, Term) -> NetlistMonad [Declaration]
 mkNetDecl (id_,tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withTicks ticks $ \_ -> do
 
   lAttrs <- Lens.view localAttrs
-  hwTy0 <- unsafeCoreTypeToHWTypeM' $(curLoc) (coreTypeOf id_)
+  hwTy0 <- stripFiltered <$> unsafeCoreTypeToHWTypeM $(curLoc) (coreTypeOf id_)
   let hwTy = case hwTy0 of
         Annotated attrs hty0 -> Annotated (attrs ++ lAttrs) hty0
         hty0 -> annotated lAttrs hty0

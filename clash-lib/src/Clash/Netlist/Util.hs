@@ -146,6 +146,12 @@ instPort pn = Identifier (Id.unsafeMake pn) Nothing
 stripFiltered :: FilteredHWType -> HWType
 stripFiltered (FilteredHWType hwty _filtered) = hwty
 
+-- | Like 'stripFiltered', but also throws away synthesis attributes. Only the
+-- declaration of a signal or a port needs those. All other code looks at the
+-- structure of a type, and shouldn't see them.
+stripFilteredAndAttributes :: FilteredHWType -> HWType
+stripFilteredAndAttributes = snd . stripAttributes . stripFiltered
+
 -- | Strip as many "Void" layers as possible. Might still return a Void if the
 -- void doesn't contain a hwtype.
 stripVoid :: HWType -> HWType
@@ -208,12 +214,14 @@ unsafeCoreTypeToHWType sp loc builtInTranslation reprs m ty =
   either (\msg -> throw (ClashException sp (loc ++ msg) Nothing)) id <$>
     coreTypeToHWType builtInTranslation reprs m ty
 
--- | Same as @unsafeCoreTypeToHWTypeM@, but discards void filter information
+-- | Same as @unsafeCoreTypeToHWTypeM@, but discards void filter information and
+-- synthesis attributes
 unsafeCoreTypeToHWTypeM'
   :: String
   -> Type
   -> NetlistMonad HWType
-unsafeCoreTypeToHWTypeM' loc ty = stripFiltered <$> unsafeCoreTypeToHWTypeM loc ty
+unsafeCoreTypeToHWTypeM' loc ty =
+  stripFilteredAndAttributes <$> unsafeCoreTypeToHWTypeM loc ty
 
 -- | Converts a Core type to a HWType within the NetlistMonad; errors on failure
 unsafeCoreTypeToHWTypeM
@@ -230,13 +238,14 @@ unsafeCoreTypeToHWTypeM loc ty = do
   htyCache Lens..= htm1
   return hty
 
--- | Same as @coreTypeToHWTypeM@, but discards void filter information
+-- | Same as @coreTypeToHWTypeM@, but discards void filter information and
+-- synthesis attributes
 coreTypeToHWTypeM'
   :: Type
   -- ^ Type to convert to HWType
   -> NetlistMonad (Maybe HWType)
 coreTypeToHWTypeM' ty =
-  fmap stripFiltered <$> coreTypeToHWTypeM ty
+  fmap stripFilteredAndAttributes <$> coreTypeToHWTypeM ty
 
 
 -- | Converts a Core type to a HWType within the NetlistMonad; 'Nothing' on failure
@@ -1067,7 +1076,7 @@ idToOutPort var = do
 
 idToPort :: Id -> NetlistMonad (Maybe (Identifier, HWType))
 idToPort var = do
-  hwTy <- unsafeCoreTypeToHWTypeM' $(curLoc) (coreTypeOf var)
+  hwTy <- stripFiltered <$> unsafeCoreTypeToHWTypeM $(curLoc) (coreTypeOf var)
   if isVoid hwTy
     then return Nothing
     else return (Just (Id.unsafeFromCoreId var, hwTy))

@@ -256,7 +256,7 @@ mkArgument bbName bndr declType nArg e = do
     tcm   <- Lens.view tcCache
     let ty = inferCoreTypeOf tcm e
     iw    <- Lens.view intWidth
-    hwTyM <- fmap stripFiltered <$> N.termHWTypeM e
+    hwTyM <- N.coreTypeToHWTypeM' ty
     let eTyMsg = "(" ++ showPpr e ++ " :: " ++ showPpr ty ++ ")"
     ((e',t,l),d) <- case hwTyM of
       Nothing
