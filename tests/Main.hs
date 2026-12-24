@@ -1299,6 +1299,7 @@ runClashTest t3105Env = defaultMain
         [ runTest "TypeFamilyReduction" def{hdlSim=[]}
         , runTest "PolykindedDataFamily" def
         , runTest "NatExp" def{hdlSim=[]}
+        , runTest "ZeroWidthNewtypeField" def
         ]
       , clashTestGroup "TopEntity"
         -- VHDL tests disabled for now: I can't figure out how to generate a static name whilst retaining the ability to actually test..

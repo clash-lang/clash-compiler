@@ -789,7 +789,9 @@ zeroWidthTypeElem tcm ty = do
 
        case tyConDataCons tc of
          [dc] -> do
-           zwArgs <- traverse (zeroWidthTypeElem tcm) (dcArgTys dc)
+           -- Core has no constructors for newtypes, 'normalizeType' looks
+           -- through them
+           zwArgs <- traverse (zeroWidthTypeElem tcm . normalizeType tcm) (dcArgTys dc)
            return (mkTmApps (Data dc) zwArgs)
 
          _ ->
