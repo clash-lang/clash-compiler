@@ -954,6 +954,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3625_SignedMinBoundLiteral" def
         , runTest "T3626_NegateNegativeLiteral" def
         , runTest "T3627_ExpWidth" def
+        , runTest "T3628_ResizeToSigned1" def
         , runTest "T3629_ReplaceDuplicatedValue" def
         , outputTest "T3629_ReplaceDuplicatedValue" def{hdlTargets=[Verilog]}
         , runTest "T3633ReplaceSensitivityList" def{hdlTargets=[VHDL]}
