@@ -960,6 +960,7 @@ runClashTest t3105Env = defaultMain
         , outputTest "T3629_ReplaceDuplicatedValue" def{hdlTargets=[Verilog]}
         , runTest "T3630_EqZeroWidthElements" def
         , runTest "T3631_IndexWithIndex1" def
+        , runTest "T3632_NestedMapFreeVariables" def
         , runTest "T3633ReplaceSensitivityList" def{hdlTargets=[VHDL]}
         , runTest "T3634_NaturalComparison" def
         , runTest "T3635_SignedWithUnsignedOperand" def

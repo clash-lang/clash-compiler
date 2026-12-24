@@ -238,6 +238,9 @@ verifyBlackBoxContext bbCtx (N.BBTemplate t) =
                 map
                   (verifyBlackBoxContext bbCtx . N.BBTemplate)
                   (concatTups l')
+        -- An argument of an enclosing function, see 'renderTag'
+        ArgGen k _ | k /= bbLevel bbCtx ->
+          Nothing
         _ ->
           case inputHole e of
             Nothing ->
