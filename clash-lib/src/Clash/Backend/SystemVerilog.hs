@@ -1002,10 +1002,16 @@ seq_ (AlwaysComb ds) =
   "end"
 
 seq_ (Branch scrut scrutTy es) =
-    "case" <> parens (expr_ True scrut) <> line <>
+    keyword <> parens (expr_ True scrut) <> line <>
       (indent 2 $ vcat $ conds es) <> line <>
     "endcase"
    where
+        (keyword, patLit) = case scrutTy of
+          CustomSP {} -> ("casez", patLitCustom scrutTy)
+          CustomSum {} -> ("casez", patLitCustom scrutTy)
+          CustomProduct {} -> ("casez", patLitCustom scrutTy)
+          _ -> ("case", exprLitSV (Just (scrutTy,conSize scrutTy)))
+
         conds :: [(Maybe Literal,[Seq])] -> SystemVerilogM [Doc]
         conds [] =
           return []
@@ -1018,7 +1024,7 @@ seq_ (Branch scrut scrutTy es) =
             indent 2 (seqs sq) <> line <>
           "end") <:> return []
         conds ((Just c ,sq):es') =
-          (exprLitSV (Just (scrutTy,conSize scrutTy)) c <+> colon <+> "begin" <> conComment scrutTy (Just c) <> line <>
+          (patLit c <+> colon <+> "begin" <> conComment scrutTy (Just c) <> line <>
             indent 2 (seqs sq) <> line <>
           "end") <:> conds es'
 
