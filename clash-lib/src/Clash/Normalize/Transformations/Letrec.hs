@@ -390,7 +390,7 @@ recToLetRec (TransformContext is0 []) e = do
 
     eqArg _ v1 v2@Var{}
       = v1 == v2
-    eqArg tcm v1 v2@(collectArgs -> (Data _, args'))
+    eqArg tcm v1 v2@(collectArgs -> (Data _, _))
       | let t1 = normalizeType tcm (inferCoreTypeOf tcm v1)
       , let t2 = normalizeType tcm (inferCoreTypeOf tcm v2)
       , t1 == t2
@@ -400,8 +400,7 @@ recToLetRec (TransformContext is0 []) e = do
           True
         else
           -- Check whether all arguments to the data constructor are projections
-          --
-          and (zipWith (eqDat tcm v1) (map pure [0..]) (Either.lefts args'))
+          eqDat tcm v1 [] v2
     eqArg _ _ _
       = False
 
@@ -409,7 +408,8 @@ recToLetRec (TransformContext is0 []) e = do
     -- Currently it can only assert equality when /e/:
     --
     --   * is syntactically equal to /v/; or
-    --   * is constructed out of projections of /v/; or
+    --   * is constructed out of projections of /v/, by the constructor they
+    --     are projected from; or
     --   * is constructed out of type-equal class dictionaries
     --
     -- or a mix of these.
@@ -427,9 +427,9 @@ recToLetRec (TransformContext is0 []) e = do
     --     always be the same, it might replace the (semantically equal to 'x')
     --     construction of `y` with `(fst x, fst x)`.
     --
-    eqDat :: TyConMap -> Term -> [Int] -> Term -> Bool
-    eqDat tcm v fTrace (collectArgs -> (Data _, args)) =
-      and (zipWith (eqDat tcm v) (map (:fTrace) [0..]) (Either.lefts args))
+    eqDat :: TyConMap -> Term -> [(DataCon, Int)] -> Term -> Bool
+    eqDat tcm v fTrace (collectArgs -> (Data dc, args)) =
+      and (zipWith (eqDat tcm v) (map ((:fTrace) . (dc,)) [0..]) (Either.lefts args))
     eqDat tcm v1 fTrace v2 =
       case stripProjection (reverse fTrace) v1 v2 of
         Just [] -> True
@@ -440,14 +440,18 @@ recToLetRec (TransformContext is0 []) e = do
         -- but type-equal field of the target than the one being reconstructed.
         _ -> isClassTy tcm (inferCoreTypeOf tcm v2)
 
-    stripProjection :: [Int] -> Term -> Term -> Maybe [Int]
-    stripProjection fTrace0 vTarget0 (Case v _ [(DataPat _ _ xs, r)]) = do
+    stripProjection
+      :: [(DataCon, Int)] -> Term -> Term -> Maybe [(DataCon, Int)]
+    stripProjection fTrace0 vTarget0 (Case v _ [(DataPat dc _ xs, r)]) = do
       -- Get projection made in subject of case:
       fTrace1 <- stripProjection fTrace0 vTarget0 v
 
       -- Extract projection of this case statement. Subsequent calls to
       -- 'stripProjection' will check if new target is actually used.
-      (n, fTrace2) <- List.uncons fTrace1
+      ((dcField, n), fTrace2) <- List.uncons fTrace1
+      -- The field must be one of the constructor that is rebuilt:
+      -- @B (case v of A x -> x)@ is not equal to @v@.
+      Monad.guard (dc == dcField)
       vTarget1 <- List.indexMaybe xs n
 
       stripProjection fTrace2 (Var vTarget1) r

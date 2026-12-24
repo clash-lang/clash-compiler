@@ -365,6 +365,12 @@ runClashTest t3105Env = defaultMain
             Can't translate data types with unconstrained existentials|])
           }
         ]
+      , clashTestGroup "Issues"
+        [ runTest "T3648_RecursionOtherConstructor" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Callgraph after normalization contains following recursive components:")
+          }
+        ]
       , clashTestGroup "PrimitiveGuards"
         [ runTest "DontTranslate" def{
             hdlTargets=[VHDL]
