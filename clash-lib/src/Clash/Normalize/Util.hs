@@ -30,6 +30,7 @@ module Clash.Normalize.Util
  , rewriteExpr
  , mkInlineTick
  , substWithTyEq
+ , substWithTyEqKeepProof
  , tvSubstWithTyEq
  )
  where
@@ -488,7 +489,22 @@ normalizeWorkFreeApp f b args =
 substWithTyEq
   :: Term
   -> Term
-substWithTyEq e0 = go [] False e0
+substWithTyEq = substWithTyEqWith (\v -> TyApp (Prim removedArg) (coreTypeOf v))
+
+-- | Like 'substWithTyEq', but the result still uses the argument with the type
+-- equality constraint. Use this for terms that are going to be evaluated: the
+-- evaluator can match on this argument, but not on 'removedArg'.
+substWithTyEqKeepProof
+  :: Term
+  -> Term
+substWithTyEqKeepProof = substWithTyEqWith Var
+
+substWithTyEqWith
+  :: (Id -> Term)
+  -- ^ Replacement for the argument with the type equality constraint
+  -> Term
+  -> Term
+substWithTyEqWith replacement e0 = go [] False e0
  where
   go
     :: [Either Id TyVar]
@@ -503,9 +519,9 @@ substWithTyEq e0 = go [] False e0
     = let
         tvs = rights args
         subst0 = extendTvSubst (mkSubst $ mkInScopeSet $ mkVarSet tvs) tv ty
-        removedTy = substTy subst0 $ coreTypeOf v
-        subst1 = extendIdSubst subst0 v (TyApp (Prim removedArg) removedTy)
-      in go (Left (substId subst0 v) : (args List.\\ [Right tv])) True (substTm "substWithTyEq e" subst1 e)
+        v1 = substId subst0 v
+        subst1 = extendIdSubst subst0 v (replacement v1)
+      in go (Left v1 : (args List.\\ [Right tv])) True (substTm "substWithTyEq e" subst1 e)
     | otherwise = go (Left v : args) changed e
   go args True e = mkAbstraction e (reverse args)
   go _ False _ = e0

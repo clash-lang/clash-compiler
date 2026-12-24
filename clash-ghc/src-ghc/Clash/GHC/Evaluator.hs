@@ -50,6 +50,7 @@ import           Clash.Core.Var
 import           Clash.Core.VarEnv
 import           Clash.Debug
 import qualified Clash.Normalize.Primitives as NP (removedArg, undefined, undefinedX)
+import           Clash.Normalize.Util                    (substWithTyEqKeepProof)
 import qualified Clash.Sized.Internal.BitVector
 import qualified Clash.Sized.Internal.Index
 import qualified Clash.Sized.Internal.Signed
@@ -337,6 +338,12 @@ apply tcm pVal@(PrimVal (PrimInfo{primType}) tys vs) x m
   = setTerm (TyApp (Prim NP.undefined) ty) m
  where
   ty = piResultTys tcm primType (tys ++ map (inferCoreTypeOf tcm . valToTerm) vs ++ [varType x])
+-- 'Clash.Normalize.Transformations.Specialize.specialize' drops the type
+-- arguments in calls to top entities. Take them from the type equality
+-- constraints instead.
+apply tcm v@TyLambda{} x m
+  | Lam x' e <- substWithTyEqKeepProof (valToTerm v)
+  = apply tcm (Lambda x' e) x m
 
 apply _ v _ m = error $ "Evaluator.apply: Not a lambda: " ++ show v ++ "\n" ++ show m
 
