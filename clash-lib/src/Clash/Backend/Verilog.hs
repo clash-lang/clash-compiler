@@ -1250,6 +1250,8 @@ exprLit k (Just (hty,sz)) (NumLit i0) = case hty of
    | 0 <= i0 && i0 < n -> int (typeSize hty) <> string "'d" <> integer i0
    | otherwise         -> hdlTypeErrValue hty
   Signed _
+   -- @8'sd128@ already is -128. Negating it gives 128 in a wider expression.
+   | i < 0, i == negate (2 ^ (sz - 1)) -> int sz <> string "'sd" <> integer (abs i)
    | i < 0     -> string "-" <> int sz <> string "'sd" <> integer (abs i)
    | otherwise -> int sz <> string "'sd" <> integer i
   _ -> int sz <> string "'b" <> blit
