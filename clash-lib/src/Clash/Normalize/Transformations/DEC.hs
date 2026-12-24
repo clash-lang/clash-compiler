@@ -109,6 +109,7 @@ import qualified Clash.Sized.Internal.Unsigned
 import qualified GHC.Base
 import qualified GHC.Classes
 import qualified GHC.Num.Integer
+import qualified GHC.Num.Natural
 import qualified GHC.Prim
 
 -- | This transformation lifts applications of global binders out of
@@ -820,7 +821,17 @@ multiplications = HashSet.fromList $ map fromTHName
   , '(Clash.Sized.Internal.Unsigned.*#)
   , 'Clash.Sized.Internal.Unsigned.times#
   , 'GHC.Num.Integer.integerMul
+  , 'GHC.Num.Natural.naturalMul
   , '(GHC.Prim.*#)
+  , 'GHC.Prim.timesInt8#
+  , 'GHC.Prim.timesInt16#
+  , 'GHC.Prim.timesInt32#
+  , 'GHC.Prim.timesInt64#
+  , 'GHC.Prim.timesWord#
+  , 'GHC.Prim.timesWord8#
+  , 'GHC.Prim.timesWord16#
+  , 'GHC.Prim.timesWord32#
+  , 'GHC.Prim.timesWord64#
   ]
 
 -- | Division-like operations that 'interestingToLift' lifts out
@@ -846,8 +857,38 @@ divisions = HashSet.fromList $ map fromTHName
   , 'GHC.Num.Integer.integerMod
   , 'GHC.Num.Integer.integerQuot
   , 'GHC.Num.Integer.integerRem
+  , 'GHC.Num.Integer.integerDivMod#
+  , 'GHC.Num.Integer.integerQuotRem#
+  , 'GHC.Num.Natural.naturalQuot
+  , 'GHC.Num.Natural.naturalRem
   , 'GHC.Prim.quotInt#
   , 'GHC.Prim.remInt#
+  , 'GHC.Prim.quotRemInt#
+  , 'GHC.Prim.quotInt8#
+  , 'GHC.Prim.remInt8#
+  , 'GHC.Prim.quotRemInt8#
+  , 'GHC.Prim.quotInt16#
+  , 'GHC.Prim.remInt16#
+  , 'GHC.Prim.quotRemInt16#
+  , 'GHC.Prim.quotInt32#
+  , 'GHC.Prim.remInt32#
+  , 'GHC.Prim.quotRemInt32#
+  , 'GHC.Prim.quotInt64#
+  , 'GHC.Prim.remInt64#
+  , 'GHC.Prim.quotWord#
+  , 'GHC.Prim.remWord#
+  , 'GHC.Prim.quotRemWord#
+  , 'GHC.Prim.quotWord8#
+  , 'GHC.Prim.remWord8#
+  , 'GHC.Prim.quotRemWord8#
+  , 'GHC.Prim.quotWord16#
+  , 'GHC.Prim.remWord16#
+  , 'GHC.Prim.quotRemWord16#
+  , 'GHC.Prim.quotWord32#
+  , 'GHC.Prim.remWord32#
+  , 'GHC.Prim.quotRemWord32#
+  , 'GHC.Prim.quotWord64#
+  , 'GHC.Prim.remWord64#
   ]
 
 fromTHName :: TH.Name -> Text.Text
