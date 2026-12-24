@@ -1023,6 +1023,7 @@ runClashTest t3105Env = defaultMain
         , runTest "ConstructorComments" def{hdlSim=[]}
         , outputTest "ConstructorComments" def
         , outputTest "SpecializeLetPortNames" def{hdlTargets=[Verilog]}
+        , outputTest "PrefixNameCaseOfCase" def{hdlTargets=[Verilog]}
         ]
       , clashTestGroup "Netlist"
           [ clashLibTest "Identity" def

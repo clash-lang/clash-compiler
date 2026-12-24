@@ -79,7 +79,7 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst
 import Clash.Core.Term
   ( Alt, Pat(..), PrimInfo(..), Term(..), collectArgs, collectArgsTicks
-  , collectTicks, mkApps, mkTicks, patVars, stripTicks, Bind(..))
+  , collectTicks, mkApps, mkTicks, patVars, Bind(..))
 import Clash.Core.TyCon (TyConMap, tyConDataCons)
 import Clash.Core.Type
   (LitTy(..), Type(..), TypeView(..), coreView, coreView1, tyView)
@@ -118,7 +118,7 @@ caseCase = toTransformation "caseCase" (onCase 'caseCaseWorker)
 caseCaseWorker
   :: HasCallStack
   => TransformContext -> Term -> Term -> Type -> [Alt] -> NormalizeSession Term
-caseCaseWorker (TransformContext is0 _) e (stripTicks -> Case scrut alts1Ty alts1) alts2Ty alts2 = do
+caseCaseWorker (TransformContext is0 _) e (collectTicks -> (Case scrut alts1Ty alts1, ticks)) alts2Ty alts2 = do
   ty1Rep <- not <$> isUntranslatableType False alts1Ty
 
   -- This is only worth doing if the inner case-expression has a
@@ -144,7 +144,7 @@ caseCaseWorker (TransformContext is0 _) e (stripTicks -> Case scrut alts1Ty alts
     --
     --   case a of {x1 -> case x1 of {_ -> x}}
     --
-    let newAlts = fmap (second (\altE -> Case altE alts2Ty alts2))
+    let newAlts = fmap (second (\altE -> Case (mkTicks altE ticks) alts2Ty alts2))
                       (fmap (deShadowAlt is0) alts1)
      in changed $ Case scrut alts2Ty newAlts
 
