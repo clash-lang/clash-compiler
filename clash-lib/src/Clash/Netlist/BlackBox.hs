@@ -591,7 +591,9 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                 Nothing -> return (Noop,[])
 
           | pNm == "Clash.Explicit.SimIO.bindSimIO#" ->
-              assignResult =<< collectBindIO dst (lefts args)
+              case lefts args of
+                (action:fun:_) -> assignResult =<< applyToResults dst fun [action]
+                _ -> error "internal error: insufficient arguments"
 
           | pNm `elem` ["Clash.Explicit.SimIO.fmapSimIO#", "Clash.Explicit.SimIO.apSimIO#"] ->
               assignResult =<< collectAppIO dst (mkApps (Prim pInfo) args)
@@ -657,6 +659,9 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
       resM <- resBndr True dst
       case resM of
         Nothing -> return (Noop, decls)
+        -- The last action already assigned to it
+        Just (_,[dstNm],_) | Identifier nm Nothing <- expr, nm == dstNm ->
+          return (expr, decls)
         Just (_,[dstNm],dstDecl) -> do
           declareUse (Proc Blocking) dstNm
           assn <- procAssign Blocking dstNm expr
@@ -952,54 +957,6 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
 
 collectMealy _ _ _ _ = error "internal error"
 
--- | Collect the sequential declarations for 'bindIO'
-collectBindIO :: NetlistId -> [Term] -> NetlistMonad (Expr,[Declaration])
-collectBindIO dst (m:Lam x q@e:_) = do
-  tcm <- Lens.view tcCache
-  (ds0,subst) <- collectAction tcm
-  let qS = substTm "collectBindIO1" subst q
-  case splitNormalized tcm qS of
-    Right (args,bs0,res) -> do
-      bs <- sortSequentialBindings bs0
-      let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet qS)
-      normE <- mkUniqueNormalized is0 Nothing (args,bs,res)
-      case normE of
-        (_,_,[],_,[],binders,Just result) -> do
-          ds1 <- concatMapM (uncurry (mkDeclarations' Sequential)) binders
-          netDecls <- concatMapM mkNetDecl binders
-          return (Identifier (Id.unsafeFromCoreId result) Nothing, netDecls ++ ds0 ++ ds1)
-        _ -> error "internal error"
-    _ -> case substTm "collectBindIO2" subst e of
-      (collectArgs -> (Prim p,args))
-        | primName p == "Clash.Explicit.SimIO.bindSimIO#" -> do
-            (expr,ds1) <- collectBindIO dst (lefts args)
-            return (expr, ds0 ++ ds1)
-      eS -> do
-        (expr,ds1) <- mkExpr False Sequential dst eS
-        return (expr, ds0 ++ ds1)
- where
-  collectAction tcm = case splitNormalized tcm m of
-    Right (args,bs0,res) -> do
-      bs <- sortSequentialBindings bs0
-      let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet m)
-      normE <- mkUniqueNormalized is0 Nothing (args,(x,m):bs,res)
-      case normE of
-        (_,_,[],_,[],binders@(b:_),Just result) -> do
-          let binders1 = drop 1 binders ++ [(fst b, C.Var result)]
-          ds1 <- concatMapM (uncurry (mkDeclarations' Sequential)) binders1
-          netDecls <- concatMapM mkNetDecl binders
-          return (netDecls ++ ds1,extendIdSubst (mkSubst eInScopeSet) x (Var (fst b)))
-        _ -> error "internal error"
-    _ -> do
-      ([x'],s) <- mkUnique (mkSubst eInScopeSet) [x]
-      netDecls <- concatMapM mkNetDecl [(x',m)]
-      ds1 <- mkDeclarations' Sequential x' m
-      return (netDecls ++ ds1,s)
-
-  eInScopeSet = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet e)
-
-collectBindIO _ es = error ("internal error:\n" ++ showPpr es)
-
 -- | Collect the sequential declarations for 'fmapSimIO#' and 'apSimIO#'
 collectAppIO :: NetlistId -> Term -> NetlistMonad (Expr,[Declaration])
 collectAppIO dst = go []
@@ -1008,32 +965,37 @@ collectAppIO dst = go []
     (Prim p, lefts -> args)
       | primName p == "Clash.Explicit.SimIO.fmapSimIO#"
       , (fun:action:_) <- args
-      -> applyToResults fun (action:actions)
+      -> applyToResults dst fun (action:actions)
       | primName p == "Clash.Explicit.SimIO.apSimIO#"
       , (e1:action:_) <- args
       -> go (action:actions) e1
       | primName p == "Clash.Explicit.SimIO.pureSimIO#"
       , (fun:_) <- args
-      -> applyToResults fun actions
+      -> applyToResults dst fun actions
     _ -> error ("internal error:\n" ++ showPpr e)
 
-  -- Every result is bound to a variable, such that all actions are executed
-  -- once and in order, no matter how the function uses its arguments
-  applyToResults fun actions = do
-    tcm <- Lens.view tcCache
-    let
-      results = map (unSimIO tcm) actions
-      is0 = mkInScopeSet (Lens.foldMapOf (traverse . freeIds) unitVarSet (fun:actions))
-      (is1,vars) = mapAccumL (newVar tcm) is0 results
-      binds = zipWith NonRec vars results
-    mkExpr False Sequential dst (foldr Let (apply is1 (deShadowTerm is1 fun) vars) binds)
+-- | Apply a function to the results of a list of actions. Every result is bound
+-- to a variable, such that all actions are executed once and in order, no matter
+-- how the function uses its arguments.
+applyToResults :: NetlistId -> Term -> [Term] -> NetlistMonad (Expr,[Declaration])
+applyToResults dst fun actions = do
+  tcm <- Lens.view tcCache
+  let
+    results = map (unSimIO tcm) actions
+    is0 = mkInScopeSet (Lens.foldMapOf (traverse . freeIds) unitVarSet (fun:actions))
+    (is1,vars) = mapAccumL (newVar tcm) is0 (zip (names fun) results)
+    body = apply is1 (deShadowTerm is1 fun) vars
+  mkExpr False Sequential dst (foldr Let body (zipWith NonRec vars results))
+ where
+  names (Lam x e) = varName x : names e
+  names _ = repeat (mkUnsafeSystemName "c$res" 0)
 
-  newVar tcm is e =
-    let v = uniqAway is (mkLocalId (inferCoreTypeOf tcm e) (mkUnsafeSystemName "c$res" 0))
+  newVar tcm is (nm,e) =
+    let v = uniqAway is (mkLocalId (inferCoreTypeOf tcm e) nm)
     in  (extendInScopeSet is v, v)
 
   apply is (Lam x e) (v:vs) =
-    apply is (substTm "collectAppIO" (extendIdSubst (mkSubst is) x (C.Var v)) e) vs
+    apply is (substTm "applyToResults" (extendIdSubst (mkSubst is) x (C.Var v)) e) vs
   apply is (Let binds e) vs = Let binds (apply is e vs)
   apply _ e vs = mkApps e (map (Left . C.Var) vs)
 
