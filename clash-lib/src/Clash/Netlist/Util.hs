@@ -1186,8 +1186,10 @@ extendPorts :: [PortName] -> [Maybe PortName]
 extendPorts ps = map Just ps ++ repeat Nothing
 
 -- | Prefix given string before portnames /except/ when this string is empty.
+-- Unnamed ports stay unnamed: 'expandTopEntity' generates a name for them.
 prefixParent :: String -> PortName -> PortName
 prefixParent ""     p                   = p
+prefixParent _      (PortName "")       = PortName ""
 prefixParent parent (PortName p)        = PortName (parent <> "_" <> p)
 prefixParent parent (PortProduct "" ps) = PortProduct parent ps
 prefixParent parent (PortProduct p ps)  = PortProduct (parent <> "_" <> p) ps

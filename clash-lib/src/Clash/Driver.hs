@@ -46,12 +46,12 @@ import           Data.HashMap.Strict              (HashMap)
 import qualified Data.HashMap.Strict              as HashMap
 import qualified Data.HashSet                     as HashSet
 import           Data.Proxy                       (Proxy(..))
-import           Data.List                        (intercalate)
+import           Data.List                        (intercalate, mapAccumL)
 import qualified Data.List                        as List
 import qualified Data.List.Extra                  as List
 import           Data.List.NonEmpty               (NonEmpty((:|)))
 import qualified Data.List.NonEmpty               as NonEmpty
-import           Data.Maybe                       (fromMaybe, maybeToList, mapMaybe)
+import           Data.Maybe                       (fromMaybe, isJust, maybeToList, mapMaybe)
 import qualified Data.Map.Ordered                 as OMap
 import           Data.Map.Ordered.Extra           ()
 import           Data.Monoid                      (Ap(..))
@@ -178,20 +178,30 @@ splitTopAnn tcm sp typ@(tyView -> FunTy {}) t@Synthesize{t_inputs, t_output} =
      -- we only skip some specific one. see "shouldNotHavePortName"
      = PortName "" : go res (p:ps)
    | otherwise =
-    case shouldSplit tcm a of
-      Just (_,_,argTys@(_:_:_)) ->
+    case splitProduct a of
+      Just argTys ->
         -- Port must be split up into 'n' pieces.. can it?
         case p of
           PortProduct nm portNames0 ->
             let
-              n = length argTys
-              newPortNames =
-                filter ((`notElem` userNames) . prependName nm)
-                       (map (PortName . show) [(0::Int)..])
-              portNames1 = map (prependName nm) (portNames0 ++ newPortNames)
-              newLam = foldr1 mkFunTy (argTys ++ [res])
+              -- Numbers for unnamed ports. A product without a name has none:
+              -- 'expandTopEntity' generates names for its unnamed ports.
+              numbers0 =
+                [ i
+                | not (null nm)
+                , i <- map show [(0::Int)..]
+                , prefixParent nm (PortName i) `notElem` userNames
+                ]
+              -- Parts that aren't in the annotation get the first numbers, so
+              -- their names don't depend on the unnamed ports that are.
+              (numbers1, missing) =
+                mapAccumL numberMissing numbers0 (drop (length portNames0) argTys)
+              (partTys, partNames0) =
+                unzip (splitUnnamed argTys (portNames0 ++ missing))
+              partNames1 = snd (mapAccumL number numbers1 partNames0)
+              newLam = foldr1 mkFunTy (partTys ++ [res])
             in
-              go newLam (take n portNames1 ++ ps)
+              go newLam (map (prefixParent nm) partNames1 ++ ps)
           PortName nm ->
             throw (flip (ClashException sp) Nothing $ [I.i|
               Couldn't separate clock, reset, or enable from a product type due
@@ -210,10 +220,38 @@ splitTopAnn tcm sp typ@(tyView -> FunTy {}) t@Synthesize{t_inputs, t_output} =
   go (ForAllTy _tyVar ty) ps = go ty ps
   go _ty ps = ps
 
-  prependName :: String -> PortName -> PortName
-  prependName "" pn = pn
-  prependName p (PortProduct nm ps) = PortProduct (p ++ "_" ++ nm) ps
-  prependName p (PortName nm) = PortName (p ++ "_" ++ nm)
+  -- The parts of a product that must be split up
+  splitProduct :: Type -> Maybe [Type]
+  splitProduct ty = case shouldSplit tcm ty of
+    Just (_,_,partTys@(_:_:_)) -> Just partTys
+    _ -> Nothing
+
+  -- Pair the parts of a product with their ports. A nested product that has no
+  -- name and that must be split up too, is replaced by its parts.
+  splitUnnamed :: [Type] -> [PortName] -> [(Type, PortName)]
+  splitUnnamed tys ports = concat (zipWith go1 tys (ports ++ repeat (PortName "")))
+   where
+    go1 ty port
+      | Just partTys <- splitProduct ty
+      , Just partPorts <- unnamedPorts port
+      = splitUnnamed partTys partPorts
+      | otherwise
+      = [(ty, port)]
+
+    unnamedPorts (PortName "") = Just []
+    unnamedPorts (PortProduct "" partPorts) = Just partPorts
+    unnamedPorts _ = Nothing
+
+  -- Use the next number as the name of an unnamed port
+  number :: [String] -> PortName -> ([String], PortName)
+  number (i:is) (PortName "") = (is, PortName i)
+  number is port = (is, port)
+
+  -- Number a part that isn't in the annotation, unless it must be split up
+  numberMissing :: [String] -> Type -> ([String], PortName)
+  numberMissing is ty
+    | isJust (splitProduct ty) = (is, PortName "")
+    | otherwise = number is (PortName "")
 
   -- Returns True for
   --   * type equality constraints (~)
