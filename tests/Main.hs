@@ -1311,6 +1311,7 @@ runClashTest t3105Env = defaultMain
         [ outputTest "PortGeneration" def
         , outputTest "PortNamesWithSingletonVector" def{hdlTargets=[Verilog]}
         , runTest "TopEntHOArg" def{buildTargets=BuildSpecific ["f"], hdlSim=[]}
+        , runTest "MapTopEntityLambda" def
         , runTest "T701" def {hdlSim=[]}
         , runTest "T1033" def {hdlSim=[],buildTargets=BuildSpecific ["top"]}
         , outputTest "T1033" def

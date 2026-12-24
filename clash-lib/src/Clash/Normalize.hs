@@ -440,15 +440,20 @@ flattenNode c@(CLeaf (nm,(Binding _ _ _ _ e _))) = do
 flattenNode b@(CBranch (_,(Binding _ _ spec _ _ _)) _) | isNoInline spec =
   return (Left b)
 flattenNode b@(CBranch (nm,(Binding _ _ _ _ e _)) us) = do
-  isTopEntity <- elemVarSet nm <$> Lens.view topEntities
-  if isTopEntity then return (Left b) else do
+  topEnts <- Lens.view topEntities
+  if nm `elemVarSet` topEnts then return (Left b) else do
     tcm  <- Lens.view tcCache
     let norm = splitNormalized tcm e
     case norm of
       Right (ids,[(bId,bExpr)],_) -> do
         let (fun,args,ticks) = collectArgsTicks bExpr
+            -- Netlist generation needs top entities with all their arguments,
+            -- see 'etaExpandSyn'
+            callsTopEntity = case fun of
+              Var f -> f `elemVarSet` topEnts
+              _ -> False
         case stripArgs ids (reverse ids) (reverse args) of
-          Just remainder | bId `notElemFreeVars` bExpr ->
+          Just remainder | bId `notElemFreeVars` bExpr, not callsTopEntity ->
                return (Right ((nm,mkApps (mkTicks fun ticks) (reverse remainder)),us))
           _ -> return (Right ((nm,e),us))
       _ -> do
