@@ -10,7 +10,7 @@
     kind: Expression
     type: 'textract :: RTree
       0 a -> a'
-    template: '~VAR[tree][0][~SIZE[~TYP[0]]-1 -: ~SIZE[~TYPO]]'
+    template: '~FROMBV[~VAR[tree][0][\~SIZE[~TYP[0]]-1 -: ~SIZE[~TYPO]\]][~TYPO]'
     workInfo: Never
 - BlackBox:
     name: Clash.Sized.RTree.tsplit

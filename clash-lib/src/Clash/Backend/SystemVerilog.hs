@@ -56,7 +56,7 @@ import           Clash.Annotations.SynthesisAttributes (Attr(..))
 import           Clash.Debug                          (traceIf)
 import           Clash.Backend
 import           Clash.Backend.Verilog
-  (bits, bit_char, encodingNote, exprLit, include, noEmptyInit, uselibs)
+  (bits, bit_char, encodingNote, exprLit, include, noEmptyInit, signedIfSigned, uselibs)
 import           Clash.Backend.Verilog.Time           (periodToString)
 import           Clash.Driver.Types                   (ClashOpts(..))
 import           Clash.Explicit.BlockRam.Internal     (unpackNats)
@@ -684,7 +684,7 @@ verilogTypeErrValue String = "\"ERROR\""
 verilogTypeErrValue ty = singularErrValue ty
 
 singularErrValue :: HWType -> SystemVerilogM Doc
-singularErrValue ty = do
+singularErrValue ty = signedIfSigned ty $ do
   udf <- Ap (use undefValue)
   case udf of
     Nothing       -> braces (int (typeSize ty) <+> braces "1'bx")

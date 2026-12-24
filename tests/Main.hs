@@ -908,6 +908,11 @@ runClashTest t3105Env = defaultMain
         , outputTest "T3629_ReplaceDuplicatedValue" def{hdlTargets=[Verilog]}
         , runTest "T3633ReplaceSensitivityList" def{hdlTargets=[VHDL]}
         , runTest "T3634_NaturalComparison" def
+        , runTest "T3635_SignedWithUnsignedOperand" def
+        , runTest "T3635_SignedWithUnsignedOperand" def
+            { hdlTargets=[Verilog, SystemVerilog]
+            , clashFlags=["-fclash-force-undefined1"]
+            }
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only
