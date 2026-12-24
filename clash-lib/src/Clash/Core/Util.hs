@@ -632,7 +632,7 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
   , let dcArgsLen = length dcArgs
   , dcArgsLen > 1
   , let dcArgVs = map (tyView . coreView tcm) dcArgs
-  = if any shouldSplitTy dcArgVs && not (isHidden tcNm tyArgs) then
+  = if any (shouldSplitTy tcm) dcArgVs && not (isHidden tcNm tyArgs) then
       Just ( mkApps (Data dc) . (map Right tyArgs ++) . map Left
            , Projections
              (\is0 subj -> mapM (mkSelectorCase ($(curLoc) ++ "splitArg") is0 tcm subj 1)
@@ -647,7 +647,7 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
   , n > 1
   , Just tc <- UniqMap.lookup tcNm tcm
   , [nil,cons] <- tyConDataCons tc
-  = if shouldSplitTy (tyView (coreView tcm argTy)) then
+  = if shouldSplitTy tcm (tyView (coreView tcm argTy)) then
       Just ( mkVec nil cons argTy n
            , Projections (\is0 subj -> mapM (mkVecSelector is0 subj) [0..n-1])
            , replicate (fromInteger n) argTy)
@@ -668,9 +668,6 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
   mkVecSelector is0 subj !n = do
     subj1 <- mkSelectorCase ($(curLoc) ++ "mkVecSelector") is0 tcm subj 2 2
     mkVecSelector is0 subj1 (n-1)
-
-  shouldSplitTy :: TypeView -> Bool
-  shouldSplitTy ty = isJust (shouldSplit0 tcm ty) || splitTy ty
 
   -- Hidden constructs (HiddenClock, HiddenReset, ..) don't need to be split
   -- because KnownDomain will be filtered anyway during netlist generation due
@@ -694,23 +691,30 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
     && nameOcc a2Nm == "Clash.Signal.Internal.KnownDomain"
   isHidden _ _ = False
 
-  splitTy (TyConApp tcNm0 _)
-    = nameOcc tcNm0 `elem` [ "Clash.Signal.Internal.Clock"
-                           , "Clash.Signal.Internal.ClockN"
-                           , "Clash.Signal.Internal.Reset"
-                           , "Clash.Signal.Internal.Enable"
-                           -- iverilog doesn't like it when we put file handles
-                           -- in a bitvector, so we need to make sure Clash
-                           -- splits them off
-                           , "Clash.Explicit.SimIO.File"
-                           -- Handle moved to 'GHC.Internal.IO.Handle.Types' on
-                           -- GHC >= 9.14.
-                           , "GHC.IO.Handle.Types.Handle"
-                           , "GHC.Internal.IO.Handle.Types.Handle"
-                           ]
-  splitTy _ = False
-
 shouldSplit0 _ _ = Nothing
+
+-- | Whether values of a type can't be part of a product or a vector, or have a
+-- part for which that is the case. See 'shouldSplit'.
+shouldSplitTy :: TyConMap -> TypeView -> Bool
+shouldSplitTy tcm ty = isJust (shouldSplit0 tcm ty) || splitTy ty
+
+-- | Whether values of a type can't be part of a product or a vector
+splitTy :: TypeView -> Bool
+splitTy (TyConApp tcNm0 _)
+  = nameOcc tcNm0 `elem` [ "Clash.Signal.Internal.Clock"
+                         , "Clash.Signal.Internal.ClockN"
+                         , "Clash.Signal.Internal.Reset"
+                         , "Clash.Signal.Internal.Enable"
+                         -- iverilog doesn't like it when we put file handles
+                         -- in a bitvector, so we need to make sure Clash
+                         -- splits them off
+                         , "Clash.Explicit.SimIO.File"
+                         -- Handle moved to 'GHC.Internal.IO.Handle.Types' on
+                         -- GHC >= 9.14.
+                         , "GHC.IO.Handle.Types.Handle"
+                         , "GHC.Internal.IO.Handle.Types.Handle"
+                         ]
+splitTy _ = False
 
 -- | Potentially split apart a list of function argument types. e.g. given:
 --
