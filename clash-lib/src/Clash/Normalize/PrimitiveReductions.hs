@@ -75,7 +75,7 @@ import           Clash.Core.Term
   (Bind (..), IsMultiPrim (..), CoreContext (..), PrimInfo (..), Term (..), WorkInfo (..),
    Pat (..), collectTermIds, mkApps, PrimUnfolding(..), stripTicks)
 import           Clash.Core.Type                  (LitTy (..), Type (..),
-                                                   TypeView (..), coreView1,
+                                                   TypeView (..), coreView, coreView1,
                                                    mkFunTy, mkTyConApp,
                                                    normalizeType,
                                                    splitFunForallTy, tyView)
@@ -1176,7 +1176,7 @@ reduceReplace_int n aTy vTy _kn v i newA (TransformContext is0 _ctx) = do
     = do
       -- Get data constructors of 'Int'
       uniqs0                   <- Lens.use uniqSupply
-      let iTy                   = inferCoreTypeOf tcm i
+      let iTy                   = coreView tcm (inferCoreTypeOf tcm i)
           iDc = Maybe.fromMaybe (error "replace_intElement: faild to build Int DC") $ do
             (TyConApp iTcNm _) <- pure (tyView iTy)
             iTc <- UniqMap.lookup iTcNm tcm
@@ -1285,7 +1285,7 @@ reduceIndex_int n aTy _kn v i (TransformContext is0 _ctx) = do
     = do
       -- Get data constructors of 'Int'
       uniqs0                   <- Lens.use uniqSupply
-      let iTy                   = inferCoreTypeOf tcm i
+      let iTy                   = coreView tcm (inferCoreTypeOf tcm i)
           iDc = Maybe.fromMaybe (error "reduceIndex_int: faild to build Int DC") $ do
               (TyConApp iTcNm _) <- pure (tyView iTy)
               iTc <- UniqMap.lookup iTcNm tcm
