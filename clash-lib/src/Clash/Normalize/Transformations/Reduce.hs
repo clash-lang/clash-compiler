@@ -41,7 +41,7 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst (Subst, extendIdSubst, substTm)
 import Clash.Core.Term
   ( CoreContext(..), LetBinding, PrimInfo(..), Term(..), TickInfo(..)
-  , WorkInfo(..), collectArgs, collectArgsTicks, mkApps, mkTicks, mkTmApps)
+  , WorkInfo(..), collectArgsTicks, mkApps, mkTicks, mkTmApps)
 import Clash.Core.TyCon (TyCon(..), TyConMap, tyConDataCons)
 import Clash.Core.Type
   (Type, TypeView(..), mkTyConApp, splitFunForallTy, tyView, coreView, normalizeType)
@@ -54,7 +54,7 @@ import Clash.Normalize.Types (NormalizeSession)
 import Clash.Normalize.Util (shouldReduce)
 import Clash.Rewrite.StrategyDSL (Transformation, onApp, toTransformation)
 import Clash.Rewrite.Types (TransformContext(..), tcCache, normalizeUltra)
-import Clash.Rewrite.Util (changed, isUntranslatableType, setChanged, whnfRW)
+import Clash.Rewrite.Util (changed, evalPrim, isUntranslatableType, setChanged)
 import qualified Clash.Sized.Internal.BitVector
 import qualified Clash.Sized.RTree
 import qualified Clash.Sized.Vector
@@ -102,13 +102,7 @@ reduceConstWorker
 -- (@(g x) a b c@) the evaluator reduces the whole thing to WHNF anyway, so it
 -- folds @g x@ as part of folding the root. Skip the evaluator call here.
 reduceConstWorker (TransformContext _ (AppFun:_)) e _appFunction _appArgument = return e
-reduceConstWorker ctx e _appFunction _appArgument
-  | (Prim p0, _) <- collectArgs e
-  = whnfRW False ctx e $ \_ctx1 e1 -> case e1 of
-      (collectArgs -> (Prim p1, _)) | primName p0 == primName p1 -> return e
-      _ -> changed e1
-
-reduceConstWorker _ e _ _ = return e
+reduceConstWorker ctx e _appFunction _appArgument = evalPrim ctx e
 {-# SCC reduceConstWorker #-}
 
 -- | Replace primitives by their "definition" if they would lead to let-bindings

@@ -871,6 +871,16 @@ whnfRW isSubj ctx@(TransformContext is0 hist) e rw = do
       bindPureHeap tcm (ph `differenceVarEnv` lh) rw ctx v
 {-# SCC whnfRW #-}
 
+-- | Evaluate an applied primitive. The result is unchanged if the evaluator gets
+-- stuck on that same primitive.
+evalPrim :: Rewrite extra
+evalPrim ctx e
+  | (Prim p0, _) <- collectArgs e
+  = whnfRW False ctx e $ \_ctx1 e1 -> case collectArgs e1 of
+      (Prim p1, _) | primName p0 == primName p1 -> return e
+      _ -> changed e1
+  | otherwise = return e
+
 -- | The let-bindings in a context that mean the same at the position the context
 -- describes. A binding is left out if a binder further inwards shadows it, or
 -- shadows one of its free variables.

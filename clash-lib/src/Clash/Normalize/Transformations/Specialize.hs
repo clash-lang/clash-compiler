@@ -98,7 +98,7 @@ import Clash.Rewrite.Types
   , workFreeBinders, debugOpts, topEntities, specializationLimit)
 import Clash.Rewrite.Util
   ( mkBinderFor, mkDerivedName, mkFunction, mkTmBinderFor, setChanged, changed
-  , isUntranslatableType, normalizeTermTypes, normalizeId, whnfRW)
+  , evalPrim, isUntranslatableType, normalizeTermTypes, normalizeId)
 import Clash.Rewrite.WorkFree (isWorkFree)
 import Clash.Normalize.Types
   ( NormRewrite, NormalizeSession, specialisationCache, specialisationHistory)
@@ -316,11 +316,7 @@ constantSpecWorker ctx@(TransformContext is0 tfCtx) e e1 e2
            -- because we have observed long running compile times when having
            -- recursively defined constants, see:
            -- https://github.com/clash-lang/clash-compiler/issues/3129
-            e2Red <- case collectArgs e2 of
-                           (Prim p0, _) -> whnfRW False ctx e2 $ \_ctx1 e2Red -> case e2Red of
-                             (collectArgs -> (Prim p1, _)) | primName p0 == primName p1 -> return e2
-                             _ -> changed e2Red
-                           _ -> return e2
+            e2Red <- evalPrim ctx e2
             specialize ctx (App e1 e2Red)
          else do
            -- Parts of e2 are constant
