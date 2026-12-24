@@ -914,7 +914,9 @@ mkExpr bbEasD declType bndr app =
             NonRec {} -> rhss0
             Rec {} -> map rename rhss0
           body = rename body0
-          binders = zip ids1 rhss1
+      binders <- case declType of
+        Concurrent -> pure (zip ids1 rhss1)
+        Sequential -> sortSequentialBindings (zip ids1 rhss1)
       netDecls <- concatMapM mkNetDecl binders
       decls    <- concatMapM (uncurry (mkDeclarations' declType)) binders
       (bodyE,bodyDecls) <- mkExpr bbEasD declType bndr (mkApps (mkTicks body ticks) args)

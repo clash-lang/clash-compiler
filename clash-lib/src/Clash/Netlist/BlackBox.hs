@@ -1015,7 +1015,6 @@ collectBindIO dst (m:Lam x q@e:_) = do
           return (Identifier (Id.unsafeFromCoreId result) Nothing, netDecls ++ ds0 ++ ds1)
         _ -> error "internal error"
     _ -> case substTm "collectBindIO2" subst e of
-      Let {} -> error "internal error"
       (collectArgs -> (Prim p,args))
         | primName p == "Clash.Explicit.SimIO.bindSimIO#" -> do
             (expr,ds1) <- collectBindIO dst (lefts args)
