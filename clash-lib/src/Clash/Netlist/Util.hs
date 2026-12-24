@@ -1547,8 +1547,11 @@ genComponentName
   -- ^ Create component name based on this Core Id
   -> Text
 genComponentName newInlineStrat prefixM nm =
-  Text.intercalate "_" (prefix ++ [fn1])
+  Text.take maxLength (Text.intercalate "_" (prefix ++ [fn1]))
  where
+  -- The name of a component is also a file name, which most file systems limit
+  -- to 255 characters. Leave room for a file extension and a unique suffix.
+  maxLength = 240
   nm0 = Text.splitOn "." (nameOcc (varName nm))
   fn0 = Id.stripDollarPrefixes (last nm0)
   fn1 = if Text.null fn0 then "Component" else fn0
