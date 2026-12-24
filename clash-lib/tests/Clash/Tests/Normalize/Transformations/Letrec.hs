@@ -226,4 +226,16 @@ tests =
             (Rec [(a, appF (Var x)), (b, appG (Var a)), (x1, Var b)])
             (appH (Var x1)))
           actual
+
+    -- 'topLet' makes a non-recursive let-expression recursive, so it must rename
+    -- a binder that shadows a variable as well.
+    , testCase "topLet renames a shadowing non-recursive binder" $ do
+        let x = intId User "x" 9
+            x1 = intId User "x" 1
+            r = intId User "result" 2
+        actual <- runSingleTransformation def def (inScopeOf [x]) topLetR
+          (Let (NonRec x (appF (Var x))) (appG (Var x)))
+        assertAlphaEq
+          (Let (Rec [(x1, appF (Var x)), (r, appG (Var x1))]) (Var r))
+          actual
     ]

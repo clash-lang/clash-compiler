@@ -523,16 +523,22 @@ topLetWorker (TransformContext is0 ctx) e
             argId <- mkTmBinderFor is0 tcm (mkUnsafeSystemName "result" 0) e
             changed (Let (NonRec argId e) (Var argId))
 
-topLetWorker (TransformContext is0 ctx) e@(Let (bindToList -> binds) body)
+topLetWorker (TransformContext is0 ctx) e@(Let bind0 body0)
   | all (\c -> isLambdaBodyCtx c || isTickCtx c) ctx
   = do
-    let localVar = isLocalVar body
-    untranslatable <- isUntranslatable False body
+    let localVar = isLocalVar body0
+    untranslatable <- isUntranslatable False body0
     if localVar || untranslatable
       then return e
       else do
         tcm <- Lens.view tcCache
-        let is2 = extendInScopeSetList is0 (fmap fst binds)
+        let (bind, body) = case bind0 of
+              -- The let-expression becomes recursive, so a binder that shadows
+              -- a variable would capture that variable in its right-hand side.
+              NonRec i _ | i `elemInScopeSet` is0 -> deshadowLetExpr is0 bind0 body0
+              _ -> (bind0, body0)
+            binds = bindToList bind
+            is2 = extendInScopeSetList is0 (fmap fst binds)
         argId <- mkTmBinderFor is2 tcm (mkUnsafeSystemName "result" 0) body
 
         -- TODO We would like this to be
