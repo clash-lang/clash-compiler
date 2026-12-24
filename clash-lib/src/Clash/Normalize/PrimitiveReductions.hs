@@ -26,9 +26,16 @@
     * Clash.Sized.Vector.reverse
     * Clash.Sized.Vector.unconcat
 
-  Partially handles:
+  Only for elements that are not representable:
 
+    * Clash.Sized.Vector.concat
+    * Clash.Sized.Vector.rotateLeftS
+    * Clash.Sized.Vector.rotateRightS
+    * Clash.Sized.Vector.select
+    * Clash.Sized.Vector.splitAt
     * Clash.Sized.Vector.transpose
+    * Clash.Sized.RTree.textract
+    * Clash.Sized.RTree.tsplit
 -}
 
 {-# LANGUAGE CPP #-}
@@ -41,9 +48,11 @@ module Clash.Normalize.PrimitiveReductions where
 import qualified Control.Lens                     as Lens
 import           Control.Lens                     ((.=))
 import           Control.Monad.Trans.Class        (lift)
+import           Control.Monad.Trans.Except       (runExcept)
 import           Control.Monad.Trans.Maybe        (MaybeT (..))
-import           Data.Bifunctor                   (second)
-import           Data.List                        (mapAccumR, uncons)
+import           Data.Bifunctor                   (bimap, second)
+import           Data.List                        (mapAccumL, mapAccumR, uncons)
+import qualified Data.List                        as List
 import           Data.List.Extra                  (zipEqual)
 #if MIN_VERSION_base(4,20,0)
 import qualified Data.List.NonEmpty               as NE hiding (unzip)
@@ -85,7 +94,8 @@ import           Clash.Core.TysPrim
   (integerPrimTy, typeNatKind, liftedTypeKind)
 import           Clash.Core.Util
   (appendToVec, extractElems, extractTElems, mkRTree,
-   mkInternalVar, mkUniqInternalId, mkUniqSystemTyVar, mkVec, dataConInstArgTys, primCo)
+   mkInternalVar, mkUniqInternalId, mkUniqSystemTyVar, mkVec, dataConInstArgTys, primCo,
+   tyNatSize)
 import           Clash.Core.Var                   (isLocalId, mkTyVar, mkLocalId)
 import           Clash.Core.VarEnv
   (InScopeSet, extendInScopeSet, extendInScopeSetList)
@@ -286,6 +296,81 @@ mkVecNil nilCon resTy = case dataConInstArgTys nilCon [LitTy (NumTy 0), resTy] o
                         , Right resTy
                         , Left  (primCo nilCoTy) ]
   _ -> error "mkVecNil: failed to instantiate Nil DC"
+
+-- | Replace an application of a primitive that only selects or reorders the
+-- elements of a 'Vec' or 'RTree' by its result, written out in constructors:
+--
+-- > rotateLeftS xs d1
+-- >   ==> let x0 = head xs; r0 = tail xs; x1 = head r0 in x1 :> x0 :> Nil
+--
+-- The argument and the result can be nested, as in @Vec n (Vec m a)@ or
+-- @(Vec n a, Vec m a)@. Their types in the declaration of the primitive say how
+-- deep to go: what has the type @a@ there is an element.
+reduceRearrange
+  :: [Integer]
+  -- ^ Position in the argument of each element of the result. Can be longer than
+  -- the result.
+  -> Type
+  -- ^ Declared type of the argument
+  -> Type
+  -- ^ Declared type of the result
+  -> Type
+  -- ^ Type of the result
+  -> Term
+  -- ^ The argument
+  -> TransformContext
+  -> NormalizeSession Term
+reduceRearrange positions declaredArgTy declaredResTy resTy arg (TransformContext inScope _ctx) = do
+  tcm <- Lens.view tcCache
+  uniqs0 <- Lens.use uniqSupply
+  let
+    ((uniqs1, _), (binds, elems)) = project tcm (uniqs0, inScope) (declaredArgTy, arg)
+    (_, result) = construct tcm (map (List.genericIndex elems) positions) (declaredResTy, resTy)
+  uniqSupply Lens..= uniqs1
+  changed (if null binds then result else Let (Rec binds) result)
+ where
+  -- Let-bind the elements of a term
+  project tcm (uniqs0, is0) (declaredTy, e)
+    | TyConApp _ [_, declaredElTy] <- tyView declaredTy
+    , TyConApp tcNm [nTy, elTy] <- tyView (coreView tcm (inferCoreTypeOf tcm e))
+    , Right n <- runExcept (tyNatSize tcm nTy)
+    = let
+        (uniqs1, (elems0, binds0)) = case tyConDataCons (UniqMap.find tcNm tcm) of
+          [lrCon, brCon] | nameOcc tcNm == showt ''RTree
+            -> extractTElems uniqs0 is0 lrCon brCon elTy 'E' n e
+          [_, consCon] | n > 0
+            -> second (bimap NE.toList (NE.init . sconcat) . NE.unzip)
+                      (extractElems uniqs0 is0 consCon elTy 'E' n e)
+          _ -> (uniqs0, ([], []))
+        is1 = extendInScopeSetList is0 (map fst binds0)
+        (state, unzip -> (binds1, elems1)) =
+          mapAccumL (project tcm) (uniqs1, is1) (map (declaredElTy,) elems0)
+      in
+        (state, (binds0 <> concat binds1, concat elems1))
+    | otherwise
+    = ((uniqs0, is0), ([], [e]))
+
+  -- Make a term out of the first elements of a list. Returns the other ones too.
+  construct tcm elems (declaredTy, ty)
+    | TyConApp _ declaredArgs <- tyView declaredTy
+    , TyConApp tcNm args <- tyView (coreView tcm ty)
+    = case (tyConDataCons (UniqMap.find tcNm tcm), declaredArgs, args) of
+        ([nilCon, consCon], [_, declaredElTy], [runExcept . tyNatSize tcm -> Right n, elTy])
+          | nameOcc tcNm == showt ''Vec
+          -> mkVec nilCon consCon elTy n <$> replicated n (declaredElTy, elTy)
+        ([lrCon, brCon], [_, declaredElTy], [runExcept . tyNatSize tcm -> Right n, elTy])
+          | nameOcc tcNm == showt ''RTree
+          -> mkRTree lrCon brCon elTy n <$> replicated (2 ^ n) (declaredElTy, elTy)
+        ([tupCon], _, _)
+          -> mkApps (Data tupCon) . (map Right args <>) . map Left <$> constructs (zip declaredArgs args)
+        _ -> error $ $(curLoc) ++ "reduceRearrange: unexpected result type: " ++ showPpr ty
+    | e : rest <- elems
+    = (rest, e)
+    | otherwise
+    = error $ $(curLoc) ++ "reduceRearrange: too few elements for: " ++ showPpr ty
+   where
+    constructs = mapAccumL (construct tcm) elems
+    replicated n = constructs . List.genericReplicate (n :: Integer)
 
 -- | Replace an application of the @Clash.Sized.Vector.reverse@ primitive on
 -- vectors of a known length @n@, by the fully unrolled recursive "definition"

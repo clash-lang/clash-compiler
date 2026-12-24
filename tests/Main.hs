@@ -1076,6 +1076,7 @@ runClashTest t3105Env = defaultMain
         , runTest "TFold" def{hdlSim=[]}
         , runTest "TRepeat" def
         , runTest "TRepeat2" def
+        , runTest "TreeOfFunctions" def
         ]
       , clashTestGroup "Shadowing"
         [ runTest "T990" def
@@ -1342,6 +1343,7 @@ runClashTest t3105Env = defaultMain
         , runTest "MovingAvg" def{hdlSim=[]}
         , runTest "PatHOCon" def{hdlSim=[]}
         , runTest "PolymorphicFunctions" def
+        , runTest "RearrangeFunctions" def{clashFlags=["-fclash-inline-limit=1000"]}
         , runTest "Scatter" def
         , runTest "Split" def{hdlSim=[]}
         , runTest "ToList" def

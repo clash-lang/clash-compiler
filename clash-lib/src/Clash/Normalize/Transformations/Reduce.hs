@@ -46,7 +46,7 @@ import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst (Subst, extendIdSubst, substTm)
 import Clash.Core.Term
   ( CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..), TickInfo(..)
-  , WorkInfo(..), collectArgsTicks, mkApps, mkTicks, mkTmApps)
+  , WorkInfo(..), collectArgs, collectArgsTicks, mkApps, mkTicks, mkTmApps)
 import Clash.Core.TyCon (TyCon(..), TyConMap, tyConDataCons)
 import Clash.Core.Type
   (Type, TypeView(..), mkTyConApp, splitFunForallTy, tyView, coreView, normalizeType)
@@ -322,6 +322,13 @@ reducePrimImpls = HashMap.fromList $
   , ($(textNameLit 'Clash.Sized.Vector.iterateI), reduceIterateIHandler)
   , ($(textNameLit 'Clash.Sized.Vector.dtfold), reduceDTFoldHandler)
   , ($(textNameLit 'Clash.Sized.Vector.reverse), reduceReverseHandler)
+  , ($(textNameLit 'Clash.Sized.Vector.concat), reduceRearrangeHandler keepOrder)
+  , ($(textNameLit 'Clash.Sized.Vector.rotateLeftS), reduceRearrangeHandler rotateLeftOrder)
+  , ($(textNameLit 'Clash.Sized.Vector.rotateRightS), reduceRearrangeHandler rotateRightOrder)
+  , ($(textNameLit 'Clash.Sized.Vector.select), reduceRearrangeHandler selectOrder)
+  , ($(textNameLit 'Clash.Sized.Vector.splitAt), reduceRearrangeHandler keepOrder)
+  , ($(textNameLit 'Clash.Sized.RTree.textract), reduceRearrangeHandler keepOrder)
+  , ($(textNameLit 'Clash.Sized.RTree.tsplit), reduceRearrangeHandler keepOrder)
   , ($(textNameLit 'Clash.Sized.RTree.tdfold), reduceTDFoldHandler)
   , ($(textNameLit 'Clash.Sized.RTree.treplicate), reduceTReplicateHandler)
   , ($(textNameLit 'Clash.Sized.Internal.BitVector.split#), reduceSplitHandler)
@@ -603,12 +610,12 @@ reduceUnconcatHandler ReducePrimContext{..}
   = return originalTerm
 
 reduceTransposeHandler :: ReducePrimHandler
-reduceTransposeHandler ReducePrimContext{..}
+reduceTransposeHandler context@ReducePrimContext{..}
   | (tmArgs,[mTy,nTy,aTy]) <- Either.partitionEithers primArguments
   = case (runExcept (tyNatSize tyConMap nTy), runExcept (tyNatSize tyConMap mTy)) of
       (Right n, Right 0) -> abstractOverMissingArgs primTicks tmArgs termType transformContext
                               (reduceTranspose n 0 aTy)
-      _ -> return originalTerm
+      _ -> reduceRearrangeHandler transposeOrder context
   | length primArguments >= 3
   = error ("reducePrim: transpose bad args" <> showPpr originalTerm)
   | otherwise
@@ -736,14 +743,78 @@ reduceDTFoldHandler ReducePrimContext{..}
   = return originalTerm
 
 reduceReverseHandler :: ReducePrimHandler
-reduceReverseHandler ReducePrimContext{..}
+reduceReverseHandler context@ReducePrimContext{..}
   | ultra
   , (tmArgs,[nTy,aTy]) <- Either.partitionEithers primArguments
   , Right n <- runExcept (tyNatSize tyConMap nTy)
   = abstractOverMissingArgs primTicks tmArgs termType transformContext
       (reduceReverse n aTy)
   | otherwise
+  = reduceRearrangeHandler reverseOrder context
+
+-- | Reduce a primitive that only selects or reorders the elements of a
+-- 'Clash.Sized.Vector.Vec' or 'Clash.Sized.RTree.RTree', if these are not
+-- representable. See 'reduceRearrange'.
+reduceRearrangeHandler
+  :: ([Integer] -> [Integer])
+  -- ^ Position in the argument of each element of the result, given the numbers
+  -- among the type arguments of the primitive
+  -> ReducePrimHandler
+reduceRearrangeHandler order ReducePrimContext{..}
+  | (declaredArgs, declaredResTy) <- splitFunForallTy (primType primInfo)
+  , length declaredArgs == length primArguments
+  , [(declaredArgTy, arg)] <-
+      [ (ty, arg) | (Right ty, Left arg) <- zip declaredArgs primArguments, isContainer ty ]
+  -- All type arguments but one, the element type, are numbers
+  , ([_], sizes) <-
+      Either.partitionEithers [ runExcept (tyNatSize tyConMap ty) | Right ty <- primArguments ]
+  = do
+    nonRep <- isUntranslatableType_not_poly (inferCoreTypeOf tyConMap arg)
+    let unknown = unknownParts declaredArgTy arg
+    -- Selecting the elements makes copies of the unknown parts. So leave vectors
+    -- of which all constructors are known to the evaluator, and first reduce the
+    -- primitives in the argument.
+    if nonRep && not (null unknown) && not (any isReducible unknown)
+       then (`mkTicks` primTicks) <$>
+              reduceRearrange (order sizes) declaredArgTy declaredResTy termType arg
+                transformContext
+       else return originalTerm
+  | otherwise
   = return originalTerm
+ where
+  isContainer ty = case tyView ty of
+    TyConApp tcNm [_, _] ->
+      nameOcc tcNm `elem` [vecTcName, $(textNameLit ''Clash.Sized.RTree.RTree)]
+    _ -> False
+
+  -- The parts of a term of which the constructor is not known. Does not look
+  -- inside trees, because the result of 'textract' is not the subject of a
+  -- case-expression, so the evaluator does not get to see it.
+  unknownParts ty e
+    | not (isContainer ty) = []
+    | Let _ body <- e = unknownParts ty body
+    | Tick _ e1 <- e = unknownParts ty e1
+    | (Data _, Either.lefts -> _co : args) <- collectArgs e
+    , TyConApp (nameOcc -> tcNm) [_, elTy] <- tyView ty
+    , tcNm == vecTcName
+    = concat (zipWith unknownParts [elTy, ty] args)
+    | otherwise = [e]
+
+  isReducible e = case collectArgs e of
+    (Prim p, _) -> HashMap.member (primName p) reducePrimImpls
+    _ -> False
+
+-- | Positions for 'reduceRearrangeHandler'. The numbers are in the order of the
+-- type arguments of the primitive.
+keepOrder, reverseOrder, rotateLeftOrder, rotateRightOrder, selectOrder, transposeOrder
+  :: [Integer] -> [Integer]
+keepOrder _ = [0 ..]
+reverseOrder sizes = [ n - 1 - i | [n] <- [sizes], i <- [0 ..] ]
+rotateLeftOrder sizes = [ (i + d) `mod` n | [n, d] <- [sizes], i <- [0 ..] ]
+rotateRightOrder sizes = [ (i - d) `mod` n | [n, d] <- [sizes], i <- [0 ..] ]
+selectOrder sizes = [ f + i * s | [_i, s, _n, f] <- [sizes], i <- [0 ..] ]
+transposeOrder sizes =
+  [ row * n + column | [n, m] <- [sizes], column <- [0 .. n - 1], row <- [0 .. m - 1] ]
 
 reduceTDFoldHandler :: ReducePrimHandler
 reduceTDFoldHandler ReducePrimContext{..}
