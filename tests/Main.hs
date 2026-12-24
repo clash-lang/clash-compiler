@@ -703,7 +703,8 @@ runClashTest t3105Env = defaultMain
         , runTest "T694" def{hdlSim=[],hdlTargets=[VHDL]}
         ]
       , clashTestGroup "DEC"
-        [ outputTest "PowerOfTwo" def{hdlTargets=[Verilog]}
+        [ outputTest "ClockPerAlternative" def{hdlTargets=[Verilog]}
+        , outputTest "PowerOfTwo" def{hdlTargets=[Verilog]}
         , outputTest "SharedName" def{hdlTargets=[Verilog]}
         , outputTest "WordAndSizedInt" def{hdlTargets=[Verilog]}
         ]

@@ -422,6 +422,22 @@ isClockOrReset _ (tyView -> TyConApp tcNm _) = case nameOcc tcNm of
   _ -> False
 isClockOrReset _ _ = False
 
+-- | Determines whether a type is, or can contain, a Clock or Reset line
+containsClockOrReset
+  :: TyConMap
+  -> Type
+  -> Bool
+containsClockOrReset tcm = \ty -> go HashSet.empty [ty]
+ where
+  go _ [] = False
+  go tcSeen (ty:tys)
+    | isClockOrReset tcm ty = True
+    | TyConApp tc args <- tyView ty =
+        let dcs = maybe [] tyConDataCons (UniqMap.lookup tc tcm)
+            fieldTys = if tc `HashSet.member` tcSeen then [] else concatMap dcArgTys dcs
+        in  go (HashSet.insert tc tcSeen) (args ++ fieldTys ++ tys)
+    | otherwise = go tcSeen tys
+
 tyNatSize :: TyConMap
           -> Type
           -> Except String Integer

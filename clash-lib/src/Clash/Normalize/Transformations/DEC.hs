@@ -83,7 +83,8 @@ import Clash.Core.TyCon (TyConMap, TyConName, tyConDataCons)
 import Clash.Core.Type
   ( Type, TypeView (..), coreView, isPolyFunTy, mkTyConApp, splitFunForallTy
   , tyView)
-import Clash.Core.Util (mkInternalVar, mkSelectorCase, sccLetBindings)
+import Clash.Core.Util
+  (containsClockOrReset, mkInternalVar, mkSelectorCase, sccLetBindings)
 import Clash.Core.Var (Id, Var, isGlobalId, varName)
 import Clash.Core.VarEnv
   ( InScopeSet, elemInScopeSet, extendInScopeSet, extendInScopeSetList
@@ -165,12 +166,12 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
     -- Collect all (the applications of) global binders (and certain primitives)
     -- that would be interesting to share out of the case-alternatives.
     (_,isCollected,collected) <- collectGlobals isCtx [] [] e
+    tcm <- Lens.view tcCache
     -- Filter those that are used at most once in every (nested) branch.
-    let disJoint = filter canLift collected
+    let disJoint = filter (canLift tcm) collected
     if null disJoint
        then return e
        else do
-         tcm    <- Lens.view tcCache
          -- Create let-binders for all of the lifted expressions
          --
          -- NB: Because we will be substituting under binders we use the collected
@@ -216,10 +217,19 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
     -- Functions and types that are bound inside the case-expression itself cannot
     -- be lifted out of it. Several alternatives can have calls of such a function,
     -- if they are copies of the same expression.
-    canLift (fun,tree) =
+    canLift tcm (fun,tree) =
       isDisjoint tree &&
       all (`onlyMentions` isCtx)
-          (Left fun : concatMap (map Right . Either.rights . snd) tree)
+          (Left fun : concatMap (map Right . Either.rights . snd) tree) &&
+      not (selectsClockOrReset tcm (map snd (Foldable.toList tree)))
+
+    -- A multiplexer in a clock or an asynchronous reset can cause glitches, so
+    -- don't merge applications with different clocks or resets.
+    selectsClockOrReset tcm applications = or
+      [ containsClockOrReset tcm (inferCoreTypeOf tcm arg)
+      | args@(Left arg:_) <- map (map (first stripTicks)) (List.transpose applications)
+      , not (areShared tcm isCtx args)
+      ]
 
     -- Make the let-binder for the lifted expressions
     mkFunOut tcm isN (fun,cs) = do
