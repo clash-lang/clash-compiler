@@ -702,6 +702,9 @@ runClashTest t3105Env = defaultMain
           ]
         , runTest "T694" def{hdlSim=[],hdlTargets=[VHDL]}
         ]
+      , clashTestGroup "DEC"
+        [ outputTest "PowerOfTwo" def{hdlTargets=[Verilog]}
+        ]
       , clashTestGroup "DDR"
         [
           -- Since the `XilinxDDR` test is more comprehensive than these tests,

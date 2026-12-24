@@ -746,20 +746,17 @@ interestingToLift inScope _ e@(Var v) _ ticks =
      else Nothing
 interestingToLift inScope eval e@(Prim pInfo) args ticks
   | NoDeDup `notElem` ticks = do
-  let anyArgNotConstant = any (not . isConstant) lArgs
-      notCheap
-        | primName pInfo `HashSet.member` multiplications = Just bothNotPow2
-        | primName pInfo `HashSet.member` divisions = Just lastNotPow2
-        | otherwise = Nothing
-  case notCheap of
-    Just t | t || anyArgNotConstant -> (Just e)
-    _ | DeDup `elem` ticks -> (Just e)
-    _ ->
-      if isHOTy (coreTypeOf pInfo) then do
-        let anyInteresting = List.any (Maybe.isJust . isInteresting) lArgs
-        if anyInteresting then Just e else Nothing
-      else
-        Nothing
+  let notCheap
+        | primName pInfo `HashSet.member` multiplications = bothNotPow2
+        | primName pInfo `HashSet.member` divisions = lastNotPow2
+        | otherwise = False
+  if notCheap || DeDup `elem` ticks then
+    Just e
+  else if isHOTy (coreTypeOf pInfo) then do
+    let anyInteresting = List.any (Maybe.isJust . isInteresting) lArgs
+    if anyInteresting then Just e else Nothing
+  else
+    Nothing
 
   where
     isInteresting = (\(x, y, z) -> interestingToLift inScope eval x y z) . collectArgsTicks
@@ -778,13 +775,30 @@ interestingToLift inScope eval e@(Prim pInfo) args ticks
                 (_:rest) -> go rest
 
     termIsPow2 e' = case eval e' of
-      Literal (IntegerLiteral n) -> isPow2 n
+      Literal l -> literalIsPow2 l
       a -> case collectArgs a of
+        -- E.g. `I# 2#`
+        (Data _,[Left (Literal l)]) -> literalIsPow2 l
         (Prim p,[Right _,Left _,       Left (Literal (IntegerLiteral n))])
           | isFromInt (primName p) -> isPow2 n
         (Prim p,[Right _,Left _,Left _,Left (Literal (IntegerLiteral n))])
           | primName p == fromTHName 'Clash.Sized.Internal.BitVector.fromInteger#  -> isPow2 n
         _ -> False
+
+    literalIsPow2 l = case l of
+      IntegerLiteral n -> isPow2 n
+      NaturalLiteral n -> isPow2 n
+      IntLiteral n -> isPow2 n
+      Int8Literal n -> isPow2 n
+      Int16Literal n -> isPow2 n
+      Int32Literal n -> isPow2 n
+      Int64Literal n -> isPow2 n
+      WordLiteral n -> isPow2 n
+      Word8Literal n -> isPow2 n
+      Word16Literal n -> isPow2 n
+      Word32Literal n -> isPow2 n
+      Word64Literal n -> isPow2 n
+      _ -> False
 
     -- This used to contain (x /= 0), but multiplying by zero is free
     isPow2 x = (x .&. (complement x + 1)) == x
