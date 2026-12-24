@@ -803,6 +803,8 @@ runClashTest t3105Env = defaultMain
         , runTest "TestMap" def
         , runTest "Transpose" def
         , runTest "VecFun" def
+        , runTest "Constructors" def
+        , runTest "CustomProductConstructor" def{hdlTargets=[VHDL, Verilog]}
       ]
       , clashTestGroup "Issues" $
         [ runTest "T359" def{hdlSim=[]}

@@ -39,14 +39,14 @@ import qualified Control.Lens                  as Lens
 import           Control.Monad                 (unless, replicateM, zipWithM)
 import           Control.Monad.Extra           (concatMapM)
 import           Data.Bifunctor                (first, second)
-import           Data.Either                   (lefts, partitionEithers)
+import           Data.Either                   (lefts, partitionEithers, rights)
 import           Data.Foldable                 (for_)
 import qualified Data.HashMap.Lazy             as HashMap
 import qualified Data.IntMap                   as IntMap
 import           Data.List.NonEmpty            (NonEmpty (..))
-import           Data.List                     (elemIndex, partition)
-import           Data.List.Extra               (countEq, mapAccumLM)
-import           Data.Maybe                    (listToMaybe, fromJust, fromMaybe)
+import           Data.List                     (partition)
+import           Data.List.Extra               (mapAccumLM)
+import           Data.Maybe                    (listToMaybe, fromMaybe)
 import           Data.Monoid                   (Ap(getAp))
 import qualified Data.Set                      as Set
 import           Data.Text.Lazy                (fromStrict)
@@ -74,7 +74,8 @@ import           Clash.Core.Pretty             (showPpr)
 import           Clash.Core.Subst              (extendIdSubst, mkSubst, substTm)
 import           Clash.Core.Term               as C
   (IsMultiPrim (..), PrimInfo (..), Term (..), WorkInfo (..), collectArgs,
-   bindToList, collectArgsTicks, collectBndrs, mkApps, PrimUnfolding(..))
+   bindToList, collectArgsTicks, collectBndrs, mkApps, mkTyApps,
+   PrimUnfolding(..))
 import           Clash.Core.TermInfo
 import           Clash.Core.Type               as C
   (Type (..), ConstTy (..), TypeView (..), mkFunTy, splitFunTys, tyView)
@@ -1142,85 +1143,18 @@ mkFunInput parentName declType resId e =
                         Left ( bbKind, bbOutputUsage, bbLibrary, bbImports
                              , bbIncludes, pName, template)
             Data dc -> do
-              let eTy = inferCoreTypeOf tcm e
-                  (_,resTy) = splitFunTys tcm eTy
-
-              resHTyM0 <- coreTypeToHWTypeM resTy
-              let resHTyM1 = (\fHwty -> (stripFiltered fHwty, flattenFiltered fHwty)) <$> resHTyM0
-
-              case resHTyM1 of
-                -- Special case where coreTypeToHWTypeM determined a type to
-                -- be completely transparent.
-                Just (_resHTy, [areVoids@(countEq False -> 1)]) -> do
-                  let nonVoidArgI = fromJust (elemIndex False areVoids)
-                  let arg = Id.unsafeMake (TextS.concat ["~ARG[", showt nonVoidArgI, "]"])
-                  let assign = Assignment (Id.unsafeMake "~RESULT") assignTy (Identifier arg Nothing)
-                  return (Right ((Id.unsafeMake "", tickDecls ++ [assign]), assignTy))
-
-                -- Because we filter void constructs, the argument indices and
-                -- the field indices don't necessarily correspond anymore. We
-                -- use the result of coreTypeToHWTypeM to figure out what the
-                -- original indices are. Please see the documentation in
-                -- Clash.Netlist.Util.mkADT for more information.
-                Just (resHTy@(SP _ _), areVoids0) -> do
-                  let
-                      dcI       = dcTag dc - 1
-                      areVoids1 = indexNote ($(curLoc) ++ "No areVoids with index: " ++ show dcI) areVoids0 dcI
-                      mkArg i   = Id.unsafeMake ("~ARG[" <> showt i <> "]")
-                      dcInps    = [Identifier (mkArg x) Nothing | x <- originalIndices areVoids1]
-                      dcApp     = DataCon resHTy (DC (resHTy,dcI)) dcInps
-                      dcAss     = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- CustomSP the same as SP, but with a user-defined bit
-                -- level representation
-                Just (resHTy@(CustomSP {}), areVoids0) -> do
-                  let
-                      dcI       = dcTag dc - 1
-                      areVoids1 = indexNote ($(curLoc) ++ "No areVoids with index: " ++ show dcI) areVoids0 dcI
-                      mkArg i   = Id.unsafeMake ("~ARG[" <> showt i <> "]")
-                      dcInps    = [Identifier (mkArg x) Nothing | x <- originalIndices areVoids1]
-                      dcApp     = DataCon resHTy (DC (resHTy,dcI)) dcInps
-                      dcAss     = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- Like SP, we have to retrieve the index BEFORE filtering voids
-                Just (resHTy@(Product _ _ _), areVoids1:_) -> do
-                  let mkArg i    = Id.unsafeMake ("~ARG[" <> showt i <> "]")
-                      dcInps    = [ Identifier (mkArg x) Nothing | x <- originalIndices areVoids1]
-                      dcApp     = DataCon resHTy (DC (resHTy,0)) dcInps
-                      dcAss     = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- Vectors never have defined areVoids (or all set to False), as
-                -- it would be converted to Void otherwise. We can therefore
-                -- safely ignore it:
-                Just (resHTy@(Vector _ _), _areVoids) -> do
-                  let mkArg i = Id.unsafeMake ("~ARG[" <> showt i <> "]")
-                      dcInps = [ Identifier (mkArg x) Nothing | x <- [(1::Int)..2] ]
-                      dcApp  = DataCon resHTy (DC (resHTy,1)) dcInps
-                      dcAss  = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- Sum types OR a Sum type after filtering empty types:
-                Just (resHTy@(Sum _ _), _areVoids) -> do
-                  let dcI   = dcTag dc - 1
-                      dcApp = DataCon resHTy (DC (resHTy,dcI)) []
-                      dcAss = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- Same as Sum, but with user defined bit level representation
-                Just (resHTy@(CustomSum {}), _areVoids) -> do
-                  let dcI   = dcTag dc - 1
-                      dcApp = DataCon resHTy (DC (resHTy,dcI)) []
-                      dcAss = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                Just (Void {}, _areVoids) ->
-                  return (error $ $(curLoc) ++ "Encountered Void in mkFunInput."
-                                            ++ " This is a bug in Clash.")
-
-                _ -> error $ $(curLoc) ++ "Cannot make function input for: " ++ showPpr e
+              let dcTy = inferCoreTypeOf tcm (mkTyApps appE (rights args))
+                  (argTys, resTy) = splitFunTys tcm dcTy
+                  mkArg i ty =
+                    let nm = "~ARG[" <> showt i <> "]"
+                     in C.Var (mkLocalId ty (mkUnsafeSystemName nm 0))
+              resHTy <- unsafeCoreTypeToHWTypeM' $(curLoc) resTy
+              (dcExpr, dcDecls) <-
+                mkDcApplication declType [resHTy]
+                  (NetlistId (Id.unsafeMake "~RESULT") resTy) dc
+                  (zipWith mkArg [(0 :: Int)..] argTys)
+              let dcAss = Assignment (Id.unsafeMake "~RESULT") assignTy dcExpr
+              return (Right ((Id.unsafeMake "", tickDecls ++ dcDecls ++ [dcAss]), assignTy))
             -- A local variable can share its unique with a global binder, so
             -- check it's a global before looking it up by its unique
             C.Var fun | isGlobalId fun -> do
