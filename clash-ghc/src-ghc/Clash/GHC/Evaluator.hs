@@ -50,6 +50,10 @@ import           Clash.Core.Var
 import           Clash.Core.VarEnv
 import           Clash.Debug
 import qualified Clash.Normalize.Primitives as NP (removedArg, undefined, undefinedX)
+import qualified Clash.Sized.Internal.BitVector
+import qualified Clash.Sized.Internal.Index
+import qualified Clash.Sized.Internal.Signed
+import qualified Clash.Sized.Internal.Unsigned
 import           Clash.Unique
 import           Clash.Util                              (curLoc)
 import           Clash.Util.Supply                (Supply, freshId)
@@ -448,6 +452,10 @@ scrutinise _tcm v@(PrimVal p _ vs) altTy alts m
   | isUndefinedPrimVal v
   = setTerm (TyApp (Prim NP.undefined) altTy) m
 
+  | altE:_ <- [ substInAlt dc [] pxs [] (map Literal fields) altE
+              | (DataPat dc [] pxs,altE) <- alts, Just fields <- [conFields] ]
+  = setTerm altE m
+
   | any (\case {(LitPat {},_) -> True; _ -> False}) alts
   = case alts of
       ((DefaultPat,altE):alts1) -> setTerm (go altE alts1) m
@@ -469,6 +477,28 @@ scrutinise _tcm v@(PrimVal p _ vs) altTy alts m
         "Clash.Sized.Internal.Unsigned.fromInteger#"
           | [_,Lit l0] <- vs -> l0
         _ -> error ("scrutinise: " ++ showPpr (Case (valToTerm v) (ConstTy Arrow) alts))
+
+  -- The fields of the constructor that a literal of a number type stands for
+  conFields
+    | primName p == showt 'Clash.Sized.Internal.BitVector.fromInteger##
+    , [Lit msk, Lit (IntegerLiteral i)] <- vs
+    = Just [msk, WordLiteral i]
+    | primName p == showt 'Clash.Sized.Internal.BitVector.fromInteger#
+    , [_,Lit msk,Lit (IntegerLiteral i)] <- vs
+    = Just [msk, NaturalLiteral i]
+    | primName p == showt 'Clash.Sized.Internal.Index.fromInteger#
+    , [_,Lit i] <- vs
+    = Just [i]
+    | primName p == showt 'Clash.Sized.Internal.Signed.fromInteger#
+    , [_,Lit i] <- vs
+    = Just [i]
+    | primName p == showt 'Clash.Sized.Internal.Unsigned.fromInteger#
+    , [_,Lit (IntegerLiteral i)] <- vs
+    = Just [NaturalLiteral i]
+    | otherwise
+    = Nothing
+
+scrutinise _tcm _v _altTy [(DefaultPat,altE)] m = setTerm altE m
 
 scrutinise _tcm v _altTy alts _ =
   error ("scrutinise: " ++ showPpr (Case (valToTerm v) (ConstTy Arrow) alts))

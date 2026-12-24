@@ -979,6 +979,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3641_ConstantChain" def{hdlSim=[]}
         , runTest "T3642_UnusedUndefinedArgument" def
         , runTest "T3643_CaseWithoutMatch" def
+        , runTest "T3644_StrictNumberLiteral" def
         , runTest "T3645_VScanToNil" def
         , runTest "T3646_VSelectLast" def
         , runTest "T3647_ManyDefinedConstantSubject" def
