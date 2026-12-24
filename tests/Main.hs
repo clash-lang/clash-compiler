@@ -704,6 +704,7 @@ runClashTest t3105Env = defaultMain
         ]
       , clashTestGroup "DEC"
         [ outputTest "PowerOfTwo" def{hdlTargets=[Verilog]}
+        , outputTest "SharedName" def{hdlTargets=[Verilog]}
         , outputTest "WordAndSizedInt" def{hdlTargets=[Verilog]}
         ]
       , clashTestGroup "DDR"

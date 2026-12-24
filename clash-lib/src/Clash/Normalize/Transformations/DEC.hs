@@ -215,9 +215,9 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
   where
     -- Make the let-binder for the lifted expressions
     mkFunOut tcm isN (fun,cs) = do
-      let args = Maybe.fromMaybe
-                   (error ($curLoc ++ "mkFunOut: no disjoint groups"))
-                   (Maybe.listToMaybe (Foldable.toList cs))
+      let (_ticks,args) = Maybe.fromMaybe
+                            (error ($curLoc ++ "mkFunOut: no disjoint groups"))
+                            (Maybe.listToMaybe (Foldable.toList cs))
           ty  = inferCoreTypeOf tcm (mkApps fun args)
           nm  = decFunName fun
           nm1 = nm `Text.append` "_out"
@@ -253,10 +253,13 @@ instance Applicative CaseTree where
     Branch scrut (zipWith (\(p1,a1) (_,a2) -> (p1,liftA2 f a1 a2)) alts1 alts2)
   liftA2 _ _ _ = error "CaseTree.liftA2: internal error, this should not happen."
 
+-- | Ticks and arguments of an application collected from an expression
+type AppliedTo = ([TickInfo], [Either Term Type])
+
 -- | Test if a 'CaseTree' collected from an expression indicates that
 -- application of a global binder is disjoint: occur in separate branches of a
 -- case-expression.
-isDisjoint :: CaseTree ([Either Term Type])
+isDisjoint :: CaseTree AppliedTo
            -> Bool
 isDisjoint (Branch _ [_]) = False
 isDisjoint ct = go ct
@@ -265,7 +268,8 @@ isDisjoint ct = go ct
     go (LB _ ct')           = go ct'
     go (Branch _ [])        = False
     go (Branch _ [(_,x)])   = go x
-    go b@(Branch _ (_:_:_)) = allEqual (map Either.rights (Foldable.toList b))
+    go b@(Branch _ (_:_:_)) =
+      allEqual (map (Either.rights . snd) (Foldable.toList b))
 
 -- | Test if all elements in a list are equal to each other.
 allEqual :: Eq a => [a] -> Bool
@@ -284,7 +288,7 @@ collectGlobals
   -- ^ List of already seen global binders
   -> Term
   -- ^ The expression
-  -> NormalizeSession (Term, InScopeSet, [(Term, CaseTree [Either Term Type])])
+  -> NormalizeSession (Term, InScopeSet, [(Term, CaseTree AppliedTo)])
 collectGlobals is0 substitution seen (Case scrut ty alts) = do
   rec (alts1, isAlts, collectedAlts) <-
         collectGlobalsAlts is0 substitution seen scrut1 alts
@@ -321,7 +325,7 @@ collectGlobals is0 substitution seen e@(collectArgsTicks -> (fun, args@(_:_), ti
         case isInteresting of
           Just fun1 | fun1 `notElem` seenInArgs -> do
             let e1 = Maybe.fromMaybe (mkApps (mkTicks fun1 ticks) args1) (List.lookup fun1 substitution)
-            return (e1,isArgs,(fun1,Leaf args1):collectedArgs)
+            return (e1,isArgs,(fun1,Leaf (ticks,args1)):collectedArgs)
           _ -> return (mkApps (mkTicks fun ticks) args1, isArgs, collectedArgs)
       _ -> return (e,is0,[])
 
@@ -358,7 +362,7 @@ collectGlobalsArgs
   -> NormalizeSession
        ( [Either Term Type]
        , InScopeSet
-       , [(Term, CaseTree [(Either Term Type)])]
+       , [(Term, CaseTree AppliedTo)]
        )
 collectGlobalsArgs is0 substitution seen args = do
     ((is1,_),(args',collected)) <- second unzip <$> List.mapAccumLM go (is0,seen) args
@@ -382,7 +386,7 @@ collectGlobalsAlts ::
   -> NormalizeSession
        ( [Alt]
        , InScopeSet
-       , [(Term, CaseTree [(Either Term Type)])]
+       , [(Term, CaseTree AppliedTo)]
        )
 collectGlobalsAlts is0 substitution seen scrut alts = do
     (is1,(alts',collected)) <- second unzip <$> List.mapAccumLM go is0 alts
@@ -408,7 +412,7 @@ collectGlobalsLbs ::
   -> NormalizeSession
        ( [LetBinding]
        , InScopeSet
-       , [(Term, CaseTree [(Either Term Type)])]
+       , [(Term, CaseTree AppliedTo)]
        )
 collectGlobalsLbs is0 substitution seen lbs = do
     let lbsSCCs = sccLetBindings lbs
@@ -420,7 +424,7 @@ collectGlobalsLbs is0 substitution seen lbs = do
        -> NormalizeSession
             ( (InScopeSet, [Term])
             , ( Graph.SCC LetBinding
-              , [(Term, CaseTree [(Either Term Type)])]
+              , [(Term, CaseTree AppliedTo)]
               )
             )
     go (isN0,s) (Graph.AcyclicSCC (id_, e)) = do
@@ -455,17 +459,20 @@ mkDisjointGroup
   :: InScopeSet
   -- ^ Variables in scope at the very top of the case-tree, i.e., the original
   -- expression
-  -> (Term,CaseTree [Either Term Type])
+  -> (Term,CaseTree AppliedTo)
   -- ^ Case-tree of arguments belonging to the applied term.
   -> NormalizeSession Term
 mkDisjointGroup inScope (fun,cs) = do
     tcm <- Lens.view tcCache
     let funName = decFunName fun
-        argLen = case Foldable.toList cs of
+        (ticks,args) = unzip (Foldable.toList cs)
+        argLen = case args of
                    [] -> error "mkDisjointGroup: no disjoint groups"
                    l:_ -> length l
+        -- Keep the ticks, e.g. names given by the user, that all applications share
+        sharedTicks = foldr1 List.intersect ticks
         csT :: [CaseTree (Either Term Type)] -- "Transposed" 'CaseTree [Either Term Type]'
-        csT = map (\i -> fmap (!!i) cs) [0..(argLen-1)] -- sequenceA does the wrong thing
+        csT = map (\i -> fmap ((!!i) . snd) cs) [0..(argLen-1)] -- sequenceA does the wrong thing
     (lbs,newArgs) <- List.mapAccumRM (\lbs (c,pos) -> do
       let cL = Foldable.toList c
       case (cL, areShared tcm inScope (fmap (first stripTicks) cL)) of
@@ -486,7 +493,7 @@ mkDisjointGroup inScope (fun,cs) = do
         ([], _) ->
           error "mkDisjointGroup: no arguments"
       ) [] (zip csT [0..])
-    let funApp = mkApps fun newArgs
+    let funApp = mkApps (mkTicks fun sharedTicks) newArgs
     tupTcm <- Lens.view tupleTcCache
     case lbs of
       [] ->
