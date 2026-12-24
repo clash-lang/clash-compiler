@@ -1035,6 +1035,7 @@ runClashTest t3105Env = defaultMain
                                                               , "bitsTB2"
                                                               , "bitsTB3"
                                                               ]}
+        , runTest "BitwiseNatural" def
         ,
           -- vivado segfaults
           runTest "Bounds" def { hdlSim=hdlSim def \\ [Vivado] }
