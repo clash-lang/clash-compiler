@@ -498,7 +498,7 @@ mkADT builtInTranslation reprs m tyString tc args = case tyConDataCons (UniqMap.
                 labels1     = filter fst (zip areNotVoids labels0)
                 labels2     = map snd labels1
              in return (Just labels2)
-        let hwty = Product tcName labelsM (map stripFiltered elemTys)
+        let hwty = Product tcName labelsM (map stripFilteredAndAttributes elemTys)
         return (FilteredHWType hwty argHTyss1)
 
       -- Either none of the constructors have fields, or they have been filtered
@@ -532,7 +532,7 @@ mkADT builtInTranslation reprs m tyString tc args = case tyConDataCons (UniqMap.
       (_,elemHTys) ->
         return $ FilteredHWType (SP tcName $ zipWith
           (\dc tys ->  ( nameOcc (dcName dc), tys))
-          dcs (map stripFiltered <$> elemHTys)) argHTyss1
+          dcs (map stripFilteredAndAttributes <$> elemHTys)) argHTyss1
 
 -- | Determine whether a data constructor has unconstrained existential type
 -- variables, i.e. those that cannot be inferred by the (potential) constraints

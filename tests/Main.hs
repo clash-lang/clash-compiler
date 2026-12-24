@@ -1252,6 +1252,7 @@ runClashTest t3105Env = defaultMain
         , runTest "Product" def
         , outputTest "T3024" def{hdlTargets=[VHDL], hdlLoad = [], hdlSim = []}
         , outputTest "T3583" def{hdlSim=[]}
+        , runTest "RecordField" def
         ]
       , clashTestGroup "Testbench"
         [ runTest "TB" def{clashFlags=["-fclash-inline-limit=0"]}

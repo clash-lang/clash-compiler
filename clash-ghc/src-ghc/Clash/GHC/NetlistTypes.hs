@@ -46,7 +46,8 @@ import Clash.Core.Type
   (LitTy (..), Type (..), TypeView (..), coreView, coreView1, tyView)
 import Clash.Core.Util                  (tyNatSize, substArgTys)
 import qualified Clash.Data.UniqMap as UniqMap
-import Clash.Netlist.Util               (coreTypeToHWType, stripFiltered)
+import Clash.Netlist.Util
+  (coreTypeToHWType, stripFiltered, stripFilteredAndAttributes)
 import Clash.Netlist.Types
   (HWType(..), HWMap, FilteredHWType(..), PortDirection (..))
 import Clash.Signal.Internal
@@ -259,7 +260,7 @@ ghcTypeToHWType iw = go
                -- Treat Vec as a product type with a single constructor and N
                -- constructor fields.
                let sz1    = fromInteger sz0 :: Int
-                   elHWTy = stripFiltered fElHWTy
+                   elHWTy = stripFilteredAndAttributes fElHWTy
 
                let
                  (isVoid, vecHWTy) =
@@ -287,7 +288,7 @@ ghcTypeToHWType iw = go
                -- Treat RTree as a product type with a single constructor and 2^N
                -- constructor fields.
                let sz1    = fromInteger sz0 :: Int
-                   elHWTy = stripFiltered fElHWTy
+                   elHWTy = stripFilteredAndAttributes fElHWTy
 
                let
                  (isVoid, vecHWTy) =
