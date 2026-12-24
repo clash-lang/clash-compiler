@@ -83,8 +83,8 @@ import Clash.Core.TysPrim
 import Clash.Core.Util (listToLets)
 import Clash.Core.Var (Var(..), Id, TyVar, mkTyVar)
 import Clash.Core.VarEnv
-  ( InScopeSet, extendInScopeSet, extendInScopeSetList
-  , lookupVarEnv, mkInScopeSet, mkVarSet, unionInScope, elemVarSet)
+  ( InScopeSet, elemInScopeSet, extendInScopeSet, extendInScopeSetList
+  , lookupVarEnv, mkInScopeSet, mkVarSet, uniqAway, unionInScope, elemVarSet)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Debug (traceIf, traceM)
 import Clash.Driver.Types (Binding(..), TransformationInfo(..), hasTransformationInfo)
@@ -190,6 +190,11 @@ import Clash.Util (ClashException(..))
 -- of the application w.r.t. the free variables in the argument part of the
 -- application. It is okay to over-approximate in this case and deshadow w.r.t
 -- the current InScopeSet.
+--
+-- That is not enough on its own: work-free arguments are substituted as they
+-- are, so their binders end up in the function part without being deshadowed.
+-- So 'appProp' also renames each binder it moves arguments under if that
+-- binder is already in scope.
 appProp :: Transformation
 appProp = toTransformation "applicationPropagation"
   (onAppNode 'appPropWorker <> onTyAppNode 'appPropWorker)
@@ -223,21 +228,22 @@ appPropWorker ctx@(TransformContext is _) node = case node of
         let subst = extendIdSubst (mkSubst is0) v arg in
         (`mkTicks` ticks) <$> go is0 (substTm "appProp.AppLam" subst e) args []
       False ->
-        let is1 = extendInScopeSet is0 v in
-        Let (NonRec v arg) <$> go is1 (deShadowTerm is1 e) args ticks
+        -- See Note [AppProp no shadowing]
+        let v1 = uniqAway is0 v
+            is1 = extendInScopeSet is0 v1
+            subst = extendIdSubst (mkSubst is1) v (Var v1)
+        in Let (NonRec v1 arg) <$> go is1 (substTm "appProp.AppLam" subst e) args ticks
 
-  go is0 (Let (NonRec i x) e) args@(_:_) ticks = do
+  go is0 (Let bs0 e0) args@(_:_) ticks = do
     setChanged
-    let is1 = extendInScopeSet is0 i
-    -- XXX: binding should already be deshadowed w.r.t. 'is0'
-    Let (NonRec i x) <$> go is1 e args ticks
-
-  go is0 (Let (Rec vs) e) args@(_:_) ticks = do
-    setChanged
-    let vbs  = map fst vs
-        is1  = extendInScopeSetList is0 vbs
-    -- XXX: 'vs' should already be deshadowed w.r.t. 'is0'
-    Let (Rec vs) <$> go is1 e args ticks
+    -- See Note [AppProp no shadowing]
+    let letBndrs (NonRec i _) = [i]
+        letBndrs (Rec vs) = map fst vs
+        (bs1, e1)
+          | any (`elemInScopeSet` is0) (letBndrs bs0) = deshadowLetExpr is0 bs0 e0
+          | otherwise = (bs0, e0)
+        is1 = extendInScopeSetList is0 (letBndrs bs1)
+    Let bs1 <$> go is1 e1 args ticks
 
   go is0 (TyLam tv e) (Right t:args) ticks = do
     setChanged
@@ -267,8 +273,11 @@ appPropWorker ctx@(TransformContext is _) node = case node of
 
   go _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
 
-  goAlt is0 args0 (p,e) = do
-    let (tvs,ids) = patIds p
+  goAlt is0 args0 alt0 = do
+    -- See Note [AppProp no shadowing]
+    let (p,e) | any (`elemInScopeSet` is0) (patVars (fst alt0)) = deShadowAlt is0 alt0
+              | otherwise = alt0
+        (tvs,ids) = patIds p
         is1       = extendInScopeSetList (extendInScopeSetList is0 tvs) ids
     (p,) <$> go is1 e args0 []
 

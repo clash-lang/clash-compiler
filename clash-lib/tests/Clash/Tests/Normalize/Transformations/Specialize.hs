@@ -191,6 +191,131 @@ appPropCapture = runAppProp [intId User "x" 2, intId User "y" 5] [parseToTermQQ|
   (\(f_1 :: Int) -> f_1) (\(k_4 :: Int) (x_2 :: Int) -> k_4) (x_2 :: Int) (y_5 :: Int)
 |]
 
+-- | A work-free argument is substituted for the lambda-bound variable. When it
+-- ends up in the function position, its own binders must not capture the free
+-- variables of the remaining arguments either:
+--
+-- > (\f -> f) (\x y -> y) (g x) (g x)  ==>  let x' = g x in let y = g x in y
+appPropWorkFreeArgumentLamCapture :: IO Term
+appPropWorkFreeArgumentLamCapture =
+  runAppProp [x, g] (mkApps (Lam f (Var f)) [Left fun, Left gx, Left gx])
+ where
+  x = intId User "x" 1
+  y = intId User "y" 2
+  g = localId User "g" 3 (intFunTy 1)
+  f = localId User "f" 4 (intFunTy 2)
+  gx = App (Var g) (Var x)
+  fun = Lam x (Lam y (Var y))
+
+-- | The same as 'appPropWorkFreeArgumentLamCapture', but with pattern binders:
+--
+-- > (\f -> f) (case s of MkPair a b -> \k -> k) b  ==>  case s of MkPair a b' -> b
+appPropWorkFreeArgumentCaseCapture :: IO Term
+appPropWorkFreeArgumentCaseCapture =
+  runAppProp [s, b] (mkApps (Lam f (Var f)) [Left fun, Left (Var b)])
+ where
+  s = localId User "s" 5 pairTy
+  a = intId User "a" 1
+  b = intId User "b" 2
+  k = intId User "k" 6
+  f = localId User "f" 7 (intFunTy 1)
+  fun = Case (Var s) (intFunTy 1) [(DataPat pairDataCon [] [a, b], Lam k (Var k))]
+
+-- | Once substituted, a work-free argument can end up under the binders of the
+-- function body, together with arguments that refer to those binders. Its own
+-- binders must not capture these arguments either:
+--
+-- > (\f -> let q = p in f (g z) (g q)) (\q w v -> w) r
+-- >   ==>  let q = p in let q' = g z in let w = g q in w
+appPropWorkFreeArgumentLamCaptureUnderLet :: IO Term
+appPropWorkFreeArgumentLamCaptureUnderLet =
+  runAppProp [p, g, z, r] (mkApps (Lam f body) [Left fun, Left (Var r)])
+ where
+  p = intId User "p" 1
+  g = localId User "g" 2 (intFunTy 1)
+  z = intId User "z" 3
+  r = intId User "r" 4
+  q = intId User "q" 5
+  w = intId User "w" 6
+  v = intId User "v" 7
+  f = localId User "f" 8 (intFunTy 3)
+  body =
+    Let (NonRec q (Var p))
+      (mkApps (Var f) [Left (App (Var g) (Var z)), Left (App (Var g) (Var q))])
+  fun = Lam q (Lam w (Lam v (Var w)))
+
+-- | The expected result of 'appPropWorkFreeArgumentLamCaptureUnderLet'
+appPropWorkFreeArgumentLamCaptureUnderLetExpected :: Term
+appPropWorkFreeArgumentLamCaptureUnderLetExpected =
+  Let (NonRec q (Var p))
+    (Let (NonRec (intId User "q" 9) (App (Var g) (Var z)))
+      (Let (NonRec w (App (Var g) (Var q))) (Var w)))
+ where
+  p = intId User "p" 1
+  g = localId User "g" 2 (intFunTy 1)
+  z = intId User "z" 3
+  q = intId User "q" 5
+  w = intId User "w" 6
+
+-- | The same as 'appPropWorkFreeArgumentLamCaptureUnderLet', but with pattern
+-- binders:
+--
+-- > (\f -> let q = p in f q) (case s of MkPair q b -> \w v -> w) r
+-- >   ==>  let q = p in case s of MkPair q' b -> q
+appPropWorkFreeArgumentCaseCaptureUnderLet :: IO Term
+appPropWorkFreeArgumentCaseCaptureUnderLet =
+  runAppProp [p, s, r] (mkApps (Lam f body) [Left fun, Left (Var r)])
+ where
+  p = intId User "p" 1
+  s = localId User "s" 2 pairTy
+  r = intId User "r" 3
+  q = intId User "q" 4
+  b = intId User "b" 5
+  w = intId User "w" 6
+  v = intId User "v" 7
+  f = localId User "f" 8 (intFunTy 2)
+  body = Let (NonRec q (Var p)) (App (Var f) (Var q))
+  fun = Case (Var s) (intFunTy 2) [(DataPat pairDataCon [] [q, b], Lam w (Lam v (Var w)))]
+
+-- | The expected result of 'appPropWorkFreeArgumentCaseCaptureUnderLet'
+appPropWorkFreeArgumentCaseCaptureUnderLetExpected :: Term
+appPropWorkFreeArgumentCaseCaptureUnderLetExpected =
+  Let (NonRec q (Var p))
+    (Case (Var s) intTy [(DataPat pairDataCon [] [intId User "q" 9, b], Var q)])
+ where
+  p = intId User "p" 1
+  s = localId User "s" 2 pairTy
+  q = intId User "q" 4
+  b = intId User "b" 5
+
+-- | The same as 'appPropWorkFreeArgumentLamCaptureUnderLet', but with a
+-- let-binding:
+--
+-- > (\f -> let q = p in f q) (let q = c in \w v -> w) r
+-- >   ==>  let q = p in let q' = c in q
+appPropWorkFreeArgumentLetCaptureUnderLet :: IO Term
+appPropWorkFreeArgumentLetCaptureUnderLet =
+  runAppProp [p, c, r] (mkApps (Lam f body) [Left fun, Left (Var r)])
+ where
+  p = intId User "p" 1
+  c = intId User "c" 2
+  r = intId User "r" 3
+  q = intId User "q" 4
+  w = intId User "w" 6
+  v = intId User "v" 7
+  f = localId User "f" 8 (intFunTy 2)
+  body = Let (NonRec q (Var p)) (App (Var f) (Var q))
+  fun = Let (NonRec q (Var c)) (Lam w (Lam v (Var w)))
+
+-- | The expected result of 'appPropWorkFreeArgumentLetCaptureUnderLet'
+appPropWorkFreeArgumentLetCaptureUnderLetExpected :: Term
+appPropWorkFreeArgumentLetCaptureUnderLetExpected =
+  Let (NonRec q (Var p)) (Let (NonRec (intId User "q" 9) (Var c)) (Var q))
+ where
+  p = intId User "p" 1
+  c = intId User "c" 2
+  q = intId User "q" 4
+
 -- * specialize
 
 -- | Global function @f :: Int -> Int@ with body @\\a -> a@
@@ -323,6 +448,19 @@ tests =
         bindConstantVarAppPropLet >>= assertAlphaEq appPropLamCaptureExpected
     , testCase "appProp does not capture free variables (#3479)" $
         appPropCapture >>= assertAlphaEq (parseToTerm "x_2 :: Int")
+    , testCase "appProp does not capture with the lambdas of a work-free argument" $
+        appPropWorkFreeArgumentLamCapture >>= assertAlphaEq appPropLamCaptureExpected
+    , testCase "appProp does not capture with the patterns of a work-free argument" $
+        appPropWorkFreeArgumentCaseCapture >>= assertAlphaEq appPropCaseCaptureExpected
+    , testCase "appProp does not capture with the lambdas of a work-free argument under a let-binding" $
+        appPropWorkFreeArgumentLamCaptureUnderLet
+          >>= assertAlphaEq appPropWorkFreeArgumentLamCaptureUnderLetExpected
+    , testCase "appProp does not capture with the patterns of a work-free argument under a let-binding" $
+        appPropWorkFreeArgumentCaseCaptureUnderLet
+          >>= assertAlphaEq appPropWorkFreeArgumentCaseCaptureUnderLetExpected
+    , testCase "appProp does not capture with the let-bindings of a work-free argument under a let-binding" $
+        appPropWorkFreeArgumentLetCaptureUnderLet
+          >>= assertAlphaEq appPropWorkFreeArgumentLetCaptureUnderLetExpected
     , testCase "specialize abstracts over locals that shadow a global (#712)"
         specializeLocalShadowingGlobal
     , testCase "specialize orders free variables by occurrence (#1087)"
