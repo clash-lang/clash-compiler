@@ -1276,6 +1276,7 @@ runClashTest t3105Env = defaultMain
         , runTest "RegsInRecord" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "Fmap" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "PatternVariable" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "TupleArgument" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "CaseArgument" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "CaseResult" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         , runTest "EtaReducedContinuation" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}

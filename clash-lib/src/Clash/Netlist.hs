@@ -815,7 +815,10 @@ mkFunApp declType dstId fun args tickDecls = do
       case args of
         [] -> do
           -- TODO: Figure out what to do with zero-width constructs
-          assn <- contAssign dstId (Identifier (Id.unsafeFromCoreId fun) Nothing)
+          let expr = Identifier (Id.unsafeFromCoreId fun) Nothing
+          assn <- case declType of
+            Concurrent -> contAssign dstId expr
+            Sequential -> procAssign Blocking dstId expr
           pure [assn]
         _ -> error [I.i|
           Netlist generation encountered a local function. This should not
