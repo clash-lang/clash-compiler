@@ -975,6 +975,7 @@ runClashTest t3105Env = defaultMain
           , clashLibTest "T1935" def
           , outputTest "HDLContainsLoc" def{hdlSim=[], clashFlags=["-g"]}
           , outputTest "HDLNotContainsLoc" def{hdlSim=[]}
+          , runTest "ClockInTuple" def
           ]
       , clashTestGroup "Numbers"
         [ runTest "BitInteger" def
@@ -1196,6 +1197,7 @@ runClashTest t3105Env = defaultMain
                           , hdlSim = [IVerilog]
                           }
            in runTest "Test00" _opts
+        , runTest "HelperCalledTwice" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         ]
       , clashTestGroup "SynthesisAttributes"
         [ outputTest "Annotate" def{hdlTargets=[VHDL]}

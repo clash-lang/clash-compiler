@@ -56,12 +56,14 @@ import           Clash.Annotations.BitRepresentation.ClashLib
 import           Clash.Annotations.BitRepresentation.Internal
   (CustomReprs, DataRepr'(..), ConstrRepr'(..), getDataRepr, getConstrRepr)
 import           Clash.Core.DataCon               (DataCon (..))
+import           Clash.Core.FreeVars              (freeIds)
 import           Clash.Core.HasType
 import           Clash.Core.Literal               (Literal (..))
 import           Clash.Core.Name                  (Name(..), isIdentifierText)
 import           Clash.Core.Pretty                (showPpr)
+import           Clash.Core.Subst                 (mkSubst, substTm)
 import           Clash.Core.Term
-  (IsMultiPrim (..), PrimInfo (..), mpi_resultTypes,  Alt, Pat (..), Term (..),
+  (Bind (..), IsMultiPrim (..), PrimInfo (..), mpi_resultTypes, Alt, Pat (..), Term (..),
    TickInfo (..), collectArgs, collectArgsTicks,
    bindToList, collectTicks, mkApps, mkTicks, stripTicks)
 import qualified Clash.Core.Term                  as Core
@@ -73,8 +75,8 @@ import           Clash.Core.TysPrim               (integerPrimTy, naturalPrimTy)
 import           Clash.Core.Util                  (splitShouldSplit)
 import           Clash.Core.Var                   (Id, Var (..), isGlobalId)
 import           Clash.Core.VarEnv
-  (VarEnv, emptyInScopeSet, emptyVarEnv, extendVarEnv, lookupVarEnv,
-   lookupVarEnv')
+  (VarEnv, emptyInScopeSet, emptyVarEnv, extendInScopeSetList, extendVarEnv,
+   lookupVarEnv, lookupVarEnv', mkInScopeSet, unitVarSet)
 import           Clash.Driver.Types               (BindingMap, Binding(..), ClashEnv(..), ClashOpts (..))
 import           Clash.Netlist.BlackBox
 import qualified Clash.Netlist.Id                 as Id
@@ -889,7 +891,17 @@ mkExpr bbEasD declType bndr app =
         return ( Identifier argNm Nothing
                , NetDecl' Nothing argNm hwTyA Nothing:decls)
     Case _ _ [] -> invalid "No case alternatives\n\n"
-    Let (bindToList -> binders) body -> do
+    Let binds0 body0 -> do
+      -- 'mkUniqueNormalized' only renames the outermost let-binders
+      let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet appF)
+          (ids0, rhss0) = unzip (bindToList binds0)
+      (ids1, subst) <- mkUnique (mkSubst (extendInScopeSetList is0 ids0)) ids0
+      let rename = substTm "mkExpr.Let" subst
+          rhss1 = case binds0 of
+            NonRec {} -> rhss0
+            Rec {} -> map rename rhss0
+          body = rename body0
+          binders = zip ids1 rhss1
       netDecls <- concatMapM mkNetDecl binders
       decls    <- concatMapM (uncurry (mkDeclarations' declType)) binders
       (bodyE,bodyDecls) <- mkExpr bbEasD declType bndr (mkApps (mkTicks body ticks) args)
