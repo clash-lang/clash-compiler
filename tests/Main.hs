@@ -1429,6 +1429,7 @@ runClashTest t3105Env = defaultMain
         , runTest "VReplace" def
         , runTest "VReverse" def
         , runTest "VRotate" def
+        , runTest "VRotateConstant" def
         , runTest "VSelect" def
         , runTest "VecOfSum" def{hdlSim=[]}
         , runTest "T452" def{hdlSim=[]}

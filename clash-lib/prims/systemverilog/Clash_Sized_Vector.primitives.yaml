@@ -46,7 +46,7 @@
     name: Clash.Sized.Vector.++
     kind: Expression
     type: '(++) :: Vec n a -> Vec m a -> Vec (n + m) a'
-    template: ~FROMBV[{~TOBV[~ARG[0]][~TYP[0]],~TOBV[~ARG[1]][~TYP[1]]}][~TYPO]
+    template: ~IF~SIZE[~TYP[0]]~THEN~IF~SIZE[~TYP[1]]~THEN~FROMBV[{~TOBV[~ARG[0]][~TYP[0]],~TOBV[~ARG[1]][~TYP[1]]}][~TYPO]~ELSE~ARG[0]~FI~ELSE~ARG[1]~FI
     workInfo: Never
 - BlackBox:
     name: Clash.Sized.Vector.concat
