@@ -659,6 +659,7 @@ runClashTest t3105Env = defaultMain
         , outputTest "MultiResult" def{hdlTargets=[VHDL]}
         , runTest "DSL" def
         , runTest "MultiResult" def
+        , runTest "MultiResultPolymorphic" def
         , runTest "T919" def{hdlSim=[]}
         , runTest "T1524" def
         , runTest "T1786" def{

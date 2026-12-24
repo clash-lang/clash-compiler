@@ -94,7 +94,7 @@ import           Clash.Core.Subst
   (Subst (..), extendIdSubst, extendIdSubstList, extendInScopeId,
    extendInScopeIdList, mkSubst, substTm)
 import           Clash.Core.Term
-  (primMultiResult, MultiPrimInfo(..), Alt, LetBinding, Pat (..), Term (..), TickInfo (..), NameMod (..),
+  (primMultiResult, Alt, LetBinding, Pat (..), Term (..), TickInfo (..), NameMod (..),
    IsMultiPrim (..), Bind (..), bindToList, collectArgsTicks, collectTicks, collectBndrs, PrimInfo(primName), mkTicks, stripTicks)
 import           Clash.Core.TermInfo
 import           Clash.Core.TermLiteral (termToDataError)
@@ -962,9 +962,8 @@ renameBinder binds (i, collectArgsTicks -> (k, args, ticks)) = withTicks ticks $
   goMulti :: PrimInfo -> CompiledPrimitive -> NetlistMonad [(Id, Id)]
   goMulti pInfo (BlackBoxHaskell{function=(_, function)}) = do
     tcm <- Lens.view tcCache
-    let mpInfo@MultiPrimInfo{mpi_resultTypes} = multiPrimInfo' tcm pInfo
-    let (args1, resIds) = splitMultiPrimArgs mpInfo args
-    funRes <- preserveVarEnv (function False (primName pInfo) args1 mpi_resultTypes)
+    let (args1, resIds) = splitMultiPrimArgs (multiPrimInfo' tcm pInfo) args
+    funRes <- preserveVarEnv (function False (primName pInfo) args1 (map coreTypeOf resIds))
     let BlackBoxMeta{bbResultNames} = either error fst funRes
     go (primName pInfo) resIds args1 bbResultNames
   goMulti _ _ = pure []

@@ -63,7 +63,7 @@ import           Clash.Core.Name                  (Name(..), isIdentifierText)
 import           Clash.Core.Pretty                (showPpr)
 import           Clash.Core.Subst                 (mkSubst, substTm)
 import           Clash.Core.Term
-  (Bind (..), IsMultiPrim (..), PrimInfo (..), mpi_resultTypes, Alt, Pat (..), Term (..),
+  (Bind (..), IsMultiPrim (..), PrimInfo (..), Alt, Pat (..), Term (..),
    TickInfo (..), collectArgs, collectArgsTicks,
    bindToList, collectTicks, mkApps, mkTicks, stripTicks)
 import qualified Clash.Core.Term                  as Core
@@ -353,7 +353,8 @@ mkNetDecl (id_,tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withT
         netdecl i typ resInit =
           NetDecl' srcNote (Id.unsafeFromCoreId i) typ resInit
 
-      hwTys <- mapM (unsafeCoreTypeToHWTypeM' $(curLoc)) (mpi_resultTypes mpInfo)
+      -- The types in 'mpInfo' still contain the type variables of the primitive
+      hwTys <- mapM (unsafeCoreTypeToHWTypeM' $(curLoc) . coreTypeOf) res
       pure (zipWith3 netdecl res hwTys resInits1)
 
     singleDecl srcNote hwTy = do
