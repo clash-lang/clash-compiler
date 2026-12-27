@@ -40,7 +40,6 @@ module Clash.Normalize.Transformations.DEC
   , disjointExpressionConsolidationWorker
   ) where
 
-import Control.Lens ((^.), _1)
 import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Data.Bifunctor (first, second)
@@ -164,10 +163,26 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
     -- that would be interesting to share out of the case-alternatives.
     (_,isCollected,collected) <- collectGlobals isCtx [] [] e
     -- Filter those that are used at most once in every (nested) branch.
-    let disJoint = filter (isDisjoint . snd . snd) collected
+    let disJoint = filter (isDisjoint . snd) collected
     if null disJoint
        then return e
        else do
+         tcm    <- Lens.view tcCache
+         -- Create let-binders for all of the lifted expressions
+         --
+         -- NB: Because we will be substituting under binders we use the collected
+         -- inScopeSet, isCollected, which also contains all the binders
+         -- created inside all of the alternatives. With this inScopeSet, we
+         -- ensure that the let-bindings we create here won't be accidentally
+         -- captured by binders inside the case-alternatives.
+         (_,funOutIds) <- List.mapAccumLM (mkFunOut tcm) isCollected disJoint
+         -- Create "substitutions" of the form [f X Y := f_out]
+         let substitution = zip (map fst disJoint) (map Var funOutIds)
+         -- For the actual case expression: substitute occurrences of the
+         -- disjoint expressions (f X Y) by a variable reference to the lifted
+         -- expression (f_out)
+         let isCtx1 = extendInScopeSetList isCtx funOutIds
+         (e1,_,collected1) <- collectGlobals isCtx1 substitution [] e
          -- For every to-lift expression create (the generalization of):
          --
          -- let f_tupIn = case x of {A -> (3,y); B -> (x,x)}
@@ -178,92 +193,40 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
          -- if an argument is non-representable, the case-expression is inlined,
          -- and no let-binding will be created for it.
          --
-         -- NB: mkDisJointGroup needs the context InScopeSet, isCtx, to determine
+         -- NB: The case-trees must come from the substituted case-expression:
+         -- substituting in their copies of its let-bindings separately could
+         -- replace a different application of 'f' (#3613).
+         --
+         -- NB: mkDisJointGroup needs the context InScopeSet, isCtx1, to determine
          -- whether expressions reference variables from the context, or
          -- variables inside a let-expression inside one of the alternatives.
-         lifted <- mapM (mkDisjointGroup isCtx) disJoint
-         tcm    <- Lens.view tcCache
-         -- Create let-binders for all of the lifted expressions
-         --
-         -- NB: Because we will be substituting under binders we use the collected
-         -- inScopeSet, isCollected, which also contains all the binders
-         -- created inside all of the alternatives. With this inScopeSet, we
-         -- ensure that the let-bindings we create here won't be accidentally
-         -- captured by binders inside the case-alternatives.
-         (_,funOutIds) <- List.mapAccumLM (mkFunOut tcm)
-                                          isCollected
-                                          (zip disJoint lifted)
-         -- Create "substitutions" of the form [f X Y := f_out]
-         let substitution = zip (map fst disJoint) (map Var funOutIds)
-         -- For all of the lifted expression: substitute occurrences of the
-         -- disjoint expressions (f X Y) by a variable reference to the lifted
-         -- expression (f_out)
-         let isCtx1 = extendInScopeSetList isCtx funOutIds
-         lifted1 <- substLifted isCtx1 substitution lifted
-         -- Do the same for the actual case expression
-         (e1,_,_) <- collectGlobals isCtx1 substitution [] e
+         lifted <- mapM (mkDisjointGroup isCtx1 . lookupCollected collected1 . fst)
+                        disJoint
          -- Let-bind all the lifted function
-         let lb = Let (Rec (zip funOutIds lifted1)) e1
+         let lb = Let (Rec (zip funOutIds lifted)) e1
          -- Do an initial dead-code elimination pass, as `mkDisJoint` doesn't
-         -- clean-up unused let-binders.
+         -- clean-up unused let-binders. A lifted expression only refers to its
+         -- own `_out` binder in such an unused let-binder.
          lb1 <- bottomupR $(asRewriteQ deadCode) ctx lb
          changed lb1
   where
     -- Make the let-binder for the lifted expressions
-    mkFunOut tcm isN ((fun,_),(eLifted,_)) = do
-      let ty  = inferCoreTypeOf tcm eLifted
+    mkFunOut tcm isN (fun,cs) = do
+      let args = Maybe.fromMaybe
+                   (error ($curLoc ++ "mkFunOut: no disjoint groups"))
+                   (Maybe.listToMaybe (Foldable.toList cs))
+          ty  = inferCoreTypeOf tcm (mkApps fun args)
           nm  = decFunName fun
           nm1 = nm `Text.append` "_out"
       nm2 <- mkInternalVar isN nm1 ty
       return (extendInScopeSet isN nm2,nm2)
 
-    -- Substitute inside the lifted expressions
-    --
-    -- In case you are wondering why this function isn't simply
-    --
-    -- > mapM (\s (eL,seen) -> collectGlobal isN s seen eL) substitution lifted
-    --
-    -- then that's because we have e.g. the list of "substitutions":
-    --
-    -- [foo _ _ := foo_out; bar _ _ := bar_out]
-    --
-    -- and if we were to apply that to a lifted expression, which is going
-    -- to be of the form `foo (case ...) (case ...)` then we would end up
-    -- with let-bindings that are simply:
-    --
-    -- > let foo_out = foo_out ; bar_out = bar_out
-    --
-    -- instead of the desired
-    --
-    -- > let foo_out = foo ((case ...)[foo _ _ := foo_out; bar _ _ := bar_out])
-    -- >                   ((case ...)[foo _ _ := foo_out; bar _ _ := bar_out])
-    -- >     bar_out = bar ((case ...)[foo _ _ := foo_out; bar _ _ := bar_out])
-    -- >                   ((case ...)[foo _ _ := foo_out; bar _ _ := bar_out])
-    --
-    -- So what we do is that for every lifted-expression we make sure that the
-    -- 'substitution' never contains the self-substitution, so we end up with:
-    --
-    -- > let foo_out = (foo (case ...) (case ...))[bar _ _ := bar_out]
-    --       bar_out = (bar (case ...) (case ...))[foo _ _ := foo_out]
-    --
-    -- We used to have a different approach, see commit
-    -- 73d237017c4a5fff0c49bb72c9c4d5f6c68faf69
-    --
-    -- But that lead to the generation of combinational loops. Now that we no
-    -- longer traverse into recursive groups of let-bindings, the issue #1316
-    -- that the above commit tried to solve, no longer shows up.
-    substLifted isN substitution lifted = do
-      -- remove the self-substitutions for the respective lifted expressions
-      let subsMatrix = l2m substitution
-      lifted1 <- Monad.zipWithM (\s (eL,seen) -> collectGlobals isN s seen eL)
-                                 subsMatrix
-                                 lifted
-      return (map (^. _1) lifted1)
-
-    l2m = go []
-     where
-      go _  []     = []
-      go xs (y:ys) = (xs ++ ys) : go (xs ++ [y]) ys
+    -- Find the case-tree of a lifted function in the substituted
+    -- case-expression. Substituting does not change which applications are
+    -- collected, so there always is one.
+    lookupCollected collected1 fun = case List.lookup fun collected1 of
+      Just cs -> (fun, cs)
+      Nothing -> error ($curLoc ++ "no case-tree for " ++ showPpr fun)
 
 disjointExpressionConsolidationWorker _ e _ _ _ = return e
 
@@ -318,7 +281,7 @@ collectGlobals
   -- ^ List of already seen global binders
   -> Term
   -- ^ The expression
-  -> NormalizeSession (Term, InScopeSet, [(Term, ([Term], CaseTree [Either Term Type]))])
+  -> NormalizeSession (Term, InScopeSet, [(Term, CaseTree [Either Term Type])])
 collectGlobals is0 substitution seen (Case scrut ty alts) = do
   rec (alts1, isAlts, collectedAlts) <-
         collectGlobalsAlts is0 substitution seen scrut1 alts
@@ -355,11 +318,7 @@ collectGlobals is0 substitution seen e@(collectArgsTicks -> (fun, args@(_:_), ti
         case isInteresting of
           Just fun1 | fun1 `notElem` seenInArgs -> do
             let e1 = Maybe.fromMaybe (mkApps (mkTicks fun1 ticks) args1) (List.lookup fun1 substitution)
-            -- This function is lifted out an environment with the currently 'seen'
-            -- binders. When we later apply substitution, we need to start with this
-            -- environment, otherwise we perform incorrect substitutions in the
-            -- arguments.
-            return (e1,isArgs,(fun1,(seen,Leaf args1)):collectedArgs)
+            return (e1,isArgs,(fun1,Leaf args1):collectedArgs)
           _ -> return (mkApps (mkTicks fun ticks) args1, isArgs, collectedArgs)
       _ -> return (e,is0,[])
 
@@ -375,7 +334,7 @@ collectGlobals is0 substitution seen (Let (bindView -> (lbs, mkBind)) body) = do
     collectGlobalsLbs is1 substitution (map fst collectedBody ++ seen) lbs
   return ( Let (mkBind lbs1) body1
          , unionInScope isBody isBndrs
-         , map (second (second (LB lbs1))) (collectedBody ++ collectedBndrs)
+         , map (second (LB lbs1)) (collectedBody ++ collectedBndrs)
          )
 
 collectGlobals is0 substitution seen (Tick t e) = do
@@ -396,7 +355,7 @@ collectGlobalsArgs
   -> NormalizeSession
        ( [Either Term Type]
        , InScopeSet
-       , [(Term, ([Term], CaseTree [(Either Term Type)]))]
+       , [(Term, CaseTree [(Either Term Type)])]
        )
 collectGlobalsArgs is0 substitution seen args = do
     ((is1,_),(args',collected)) <- second unzip <$> List.mapAccumLM go (is0,seen) args
@@ -420,19 +379,19 @@ collectGlobalsAlts ::
   -> NormalizeSession
        ( [Alt]
        , InScopeSet
-       , [(Term, ([Term], CaseTree [(Either Term Type)]))]
+       , [(Term, CaseTree [(Either Term Type)])]
        )
 collectGlobalsAlts is0 substitution seen scrut alts = do
     (is1,(alts',collected)) <- second unzip <$> List.mapAccumLM go is0 alts
-    let collectedM  = map (Map.fromList . map (second (second (:[])))) collected
-        collectedUN = Map.unionsWith (\(l1,r1) (l2,r2) -> (List.nub (l1 ++ l2),r1 ++ r2)) collectedM
-        collected'  = map (second (second (Branch scrut))) (Map.toList collectedUN)
+    let collectedM  = map (Map.fromList . map (second (:[]))) collected
+        collectedUN = Map.unionsWith (++) collectedM
+        collected'  = map (second (Branch scrut)) (Map.toList collectedUN)
     return (alts',is1,collected')
   where
     go isN0 (p,e) = do
       let isN1 = extendInScopeSetList isN0 (snd (patIds p))
       (e',isN2,collected) <- collectGlobals isN1 substitution seen e
-      return (isN2,((p,e'),map (second (second (p,))) collected))
+      return (isN2,((p,e'),map (second (p,)) collected))
 
 -- | Collect 'CaseTree's for (potentially) disjoint applications of globals out
 -- of a list of let-bindings. Also substitute truly disjoint applications of
@@ -446,7 +405,7 @@ collectGlobalsLbs ::
   -> NormalizeSession
        ( [LetBinding]
        , InScopeSet
-       , [(Term, ([Term], CaseTree [(Either Term Type)]))]
+       , [(Term, CaseTree [(Either Term Type)])]
        )
 collectGlobalsLbs is0 substitution seen lbs = do
     let lbsSCCs = sccLetBindings lbs
@@ -458,7 +417,7 @@ collectGlobalsLbs is0 substitution seen lbs = do
        -> NormalizeSession
             ( (InScopeSet, [Term])
             , ( Graph.SCC LetBinding
-              , [(Term, ([Term], CaseTree [(Either Term Type)]))]
+              , [(Term, CaseTree [(Either Term Type)])]
               )
             )
     go (isN0,s) (Graph.AcyclicSCC (id_, e)) = do
@@ -493,10 +452,10 @@ mkDisjointGroup
   :: InScopeSet
   -- ^ Variables in scope at the very top of the case-tree, i.e., the original
   -- expression
-  -> (Term,([Term],CaseTree [Either Term Type]))
+  -> (Term,CaseTree [Either Term Type])
   -- ^ Case-tree of arguments belonging to the applied term.
-  -> NormalizeSession (Term,[Term])
-mkDisjointGroup inScope (fun,(seen,cs)) = do
+  -> NormalizeSession Term
+mkDisjointGroup inScope (fun,cs) = do
     tcm <- Lens.view tcCache
     let funName = decFunName fun
         argLen = case Foldable.toList cs of
@@ -528,10 +487,10 @@ mkDisjointGroup inScope (fun,(seen,cs)) = do
     tupTcm <- Lens.view tupleTcCache
     case lbs of
       [] ->
-        return (funApp, seen)
+        return funApp
       [(v,(ty,ct))] -> do
         let e = genCase tcm tupTcm ty [ty] (fmap (:[]) ct)
-        return (Let (Rec [(v,e)]) funApp, seen)
+        return (Let (Rec [(v,e)]) funApp)
       _ -> do
         let (vs,zs) = unzip lbs
             csL :: [CaseTree Term]
@@ -545,7 +504,7 @@ mkDisjointGroup inScope (fun,(seen,cs)) = do
           Monad.zipWithM (\v n ->
             (v,) <$> mkBigTupSelector inScope tcm tupTcm (Var tupIn) tys n)
             vs [0..]
-        return (Let (Rec ((tupIn,ct):projections)) funApp, seen)
+        return (Let (Rec ((tupIn,ct):projections)) funApp)
 
 -- | Create a selector for the case-tree of the argument. If the argument is
 -- representable create a let-binding for the created selector, and return
