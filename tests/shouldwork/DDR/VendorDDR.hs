@@ -22,8 +22,8 @@ type TestLen = 44
 type TestLen2 = 2 * TestLen - 1
 
 type DomCxt slow fast fPeriod reset =
-  ( KnownConfiguration fast ('DomainConfiguration fast fPeriod 'Rising reset 'Defined 'ActiveHigh)
-  , KnownConfiguration slow ('DomainConfiguration slow (2*fPeriod) 'Rising reset 'Defined 'ActiveHigh)
+  ( KnownClockConfiguration fast ('ClockDomainConfiguration fast fPeriod 'Rising reset 'Defined 'ActiveHigh)
+  , KnownClockConfiguration slow ('ClockDomainConfiguration slow (2*fPeriod) 'Rising reset 'Defined 'ActiveHigh)
   )
 
 type VendorIn slow fast =

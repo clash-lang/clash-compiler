@@ -70,6 +70,9 @@ data TyCon
   , tyConName   :: !TyConName      -- ^ Name of the TyCon
   , tyConKind   :: !Kind           -- ^ Kind of the TyCon
   , tyConArity  :: !Int            -- ^ Number of type arguments
+  , isDataFamily :: !Bool
+  -- ^ For a data family @F@, @F Bool@ and @F Int@ are distinct types
+  -- even when both instances have the same hardware representation.
   , tyConSubst  :: [([Type],Type)] -- ^ List of: ([LHS match types], RHS type)
   }
   -- | Primitive TyCons

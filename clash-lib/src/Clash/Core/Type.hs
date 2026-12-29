@@ -48,6 +48,7 @@ module Clash.Core.Type
   , isTypeFamilyApplication
   , isFunTy
   , isClassTy
+  , isDomainDict
   , applyFunTy
   , findFunSubst
   , reduceTypeFamily
@@ -69,7 +70,7 @@ import           Data.List              (foldl')
 #endif
 import           Data.List.Extra        (splitAtList)
 import           Data.Maybe             (isJust, mapMaybe)
-import           Data.Text              (Text)
+import           Data.Text              (Text, pack)
 import           GHC.Base               (isTrue#,(==#))
 import           GHC.Generics           (Generic(..))
 import           GHC.Integer            (smallInteger)
@@ -84,11 +85,13 @@ import           GHC.Builtin.Names
   (typeCharCmpTyFamNameKey, typeConsSymbolTyFamNameKey, typeUnconsSymbolTyFamNameKey,
    typeCharToNatTyFamNameKey, typeNatToCharTyFamNameKey)
 import           GHC.Builtin.Names
-  (integerTyConKey, typeNatAddTyFamNameKey, typeNatExpTyFamNameKey,
+  (fUNTyConKey, integerTyConKey, typeNatAddTyFamNameKey, typeNatExpTyFamNameKey,
    typeNatMulTyFamNameKey, typeNatSubTyFamNameKey,
    typeNatCmpTyFamNameKey, ordLTDataConKey, ordEQDataConKey, ordGTDataConKey,
+   ordLTDataConName, ordEQDataConName, ordGTDataConName,
    typeSymbolAppendFamNameKey, typeSymbolCmpTyFamNameKey,
    typeNatDivTyFamNameKey, typeNatModTyFamNameKey)
+import           GHC.Types.Name         (nameStableString)
 import           GHC.Types.SrcLoc       (wiredInSrcSpan)
 
 -- Local imports
@@ -99,6 +102,11 @@ import {-# SOURCE #-} Clash.Core.Subst
 import           Clash.Core.TyCon
 import           Clash.Core.Var
 import qualified Clash.Data.UniqMap as UniqMap
+import qualified Clash.Signal.Internal as Signal
+import qualified Clash.Sized.Internal.BitVector as BV
+import qualified Clash.Sized.Internal.Index as I
+import qualified Clash.Sized.Internal.Signed as S
+import qualified Clash.Sized.Internal.Unsigned as U
 import           Clash.Unique (fromGhcUnique)
 import           Clash.Util
 
@@ -174,6 +182,11 @@ type KiName     = Name Kind
 -- unsaturated. This can happen in instance heads, or in the eta-reduced
 -- representation of newtypes. So what are those additional 2 arguments compared to
 -- the "normal" function type? They're the kinds of argument and result type.
+--
+-- 'tyView' also returns @FunTy arg res@ for a fully applied GHC function
+-- type @FUN mult argRep resRep arg res@. For example, both @a -> b@ and
+-- @a %1 -> b@ look like @FunTy a b@ to term rewrites. The original 'Type'
+-- retains the multiplicity so that type family matching can tell them apart.
 tyView :: Type -> TypeView
 -- XXX: this is a manually unrolled version of:
 --
@@ -181,7 +194,10 @@ tyView :: Type -> TypeView
 --  where
 --   go args t = case t of
 --     ConstTy c -> case c of
---       TyCon tc -> TyConApp tc args
+--       TyCon tc
+--         | nameUniq tc == fromGhcUnique fUNTyConKey
+--         , [_,_,_,arg,res] <- args -> FunTy arg res
+--         | otherwise -> TyConApp tc args
 --       Arrow -> case args of
 --         (arg:res:rest) -> case rest of
 --           [] -> FunTy arg res
@@ -206,6 +222,8 @@ tyView tOrig = case tOrig of
         AppTy l3 argK -> case l3 of
           ConstTy (TyCon tc) -> TyConApp tc [argK,resK,arg,res]
           ConstTy Arrow -> FunTy arg res -- See Note [Arrow arguments]
+          AppTy (ConstTy (TyCon tc)) _
+            | nameUniq tc == fromGhcUnique fUNTyConKey -> FunTy arg res
           _ -> case go [argK,resK,arg,res] l3 of
             (ConstTy (TyCon tc),args)
               -> TyConApp tc args
@@ -476,6 +494,11 @@ funSubst tcm (Just s) = uncurry go
       -- So this is why, whenever we match against a type variable, we first
       -- check if there is already a substitution defined for this type variable,
       -- and if so, the applied type, and the type in the substitution should match.
+      --
+      -- An exact match needs no further work. Otherwise one occurrence
+      -- may use a data family and the other its representation, e.g.
+      -- Maybe (Tagged Bool) and Maybe R:TaggedBool. Compare both in
+      -- their source form before rejecting the match.
       Just ty' | ty' `aeqType` ty
                || familyType ty' `aeqType` familyType ty -> Just s
       _ -> Nothing
@@ -571,10 +594,13 @@ reduceTypeFamily tcm (tyView -> TyConApp tc tys)
           case compare i1 i2 of
             LT -> Name User (showt 'LT)
                     (fromGhcUnique ordLTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordLTDataConName)
             EQ -> Name User (showt 'EQ)
                     (fromGhcUnique ordEQDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordEQDataConName)
             GT -> Name User (showt 'GT)
                     (fromGhcUnique ordGTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordGTDataConName)
       _ -> Nothing
 
   | nameUniq tc == fromGhcUnique typeSymbolCmpTyFamNameKey -- "GHC.TypeNats.CmpSymbol"
@@ -584,10 +610,13 @@ reduceTypeFamily tcm (tyView -> TyConApp tc tys)
           case compare s1 s2 of
             LT -> Name User (showt 'LT)
                     (fromGhcUnique ordLTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordLTDataConName)
             EQ -> Name User (showt 'EQ)
                     (fromGhcUnique ordEQDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordEQDataConName)
             GT -> Name User (showt 'GT)
                     (fromGhcUnique ordGTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordGTDataConName)
       _ -> Nothing
 
   | nameUniq tc == fromGhcUnique typeCharCmpTyFamNameKey -- "GHC.TypeNats.CmpSymbol"
@@ -597,10 +626,13 @@ reduceTypeFamily tcm (tyView -> TyConApp tc tys)
           case compare s1 s2 of
             LT -> Name User (showt 'LT)
                     (fromGhcUnique ordLTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordLTDataConName)
             EQ -> Name User (showt 'EQ)
                     (fromGhcUnique ordEQDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordEQDataConName)
             GT -> Name User (showt 'GT)
                     (fromGhcUnique ordGTDataConKey) wiredInSrcSpan
+                    (pack $ nameStableString ordGTDataConName)
       _ -> Nothing
 
   | nameUniq tc == fromGhcUnique typeConsSymbolTyFamNameKey -- ConsSymbol
@@ -755,13 +787,16 @@ normalizeType tcMap = go
   where
   go ty = case tyView ty of
     TyConApp tcNm args
-      -- These Clash types are implemented with newtypes.
-      -- We need to keep these newtypes because they define the width of the numbers.
-      | nameOcc tcNm == "Clash.Sized.Internal.BitVector.Bit" ||
-        nameOcc tcNm == "Clash.Sized.Internal.BitVector.BitVector" ||
-        nameOcc tcNm == "Clash.Sized.Internal.Index.Index"         ||
-        nameOcc tcNm == "Clash.Sized.Internal.Signed.Signed"       ||
-        nameOcc tcNm == "Clash.Sized.Internal.Unsigned.Unsigned"
+      -- Preserve the HDL widths of sized types and the ClockN wire,
+      -- whose Haskell representation is a zero-width Proxy.
+      | nameOcc tcNm `elem`
+          [ $(textNameLit ''BV.Bit)
+          , $(textNameLit ''BV.BitVector)
+          , $(textNameLit ''I.Index)
+          , $(textNameLit ''S.Signed)
+          , $(textNameLit ''Signal.ClockN)
+          , $(textNameLit ''U.Unsigned)
+          ]
       -> mkTyConApp tcNm (map go args)
       | otherwise
       -> case UniqMap.find tcNm tcMap of
@@ -804,3 +839,14 @@ isClassTy tcm (tyView -> TyConApp tcNm _) =
     Just (AlgTyCon {isClassTc}) -> isClassTc
     _ -> False
 isClassTy _ _ = False
+
+-- | Is this a 'Signal.KnownDomain' or 'Signal.KnownClockDomain' dictionary,
+-- either on its own or inside a constraint such as @HiddenClock dom@?
+-- Only descend into class constraints. Ordinary tuples can carry runtime data.
+isDomainDict :: TyConMap -> Type -> Bool
+isDomainDict tcm ty = case tyView ty of
+  TyConApp tc args
+    | nameOcc tc == showt ''Signal.KnownDomain -> True
+    | nameOcc tc == showt ''Signal.KnownClockDomain -> True
+    | isClassTy tcm ty -> any (isDomainDict tcm) args
+  _ -> False

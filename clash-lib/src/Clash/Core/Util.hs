@@ -56,6 +56,7 @@ import Clash.Core.Var                    (Id, Var(..), mkLocalId, mkTyVar)
 import Clash.Core.VarEnv
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Debug                       (traceIf)
+import qualified Clash.Signal.Internal as Signal
 import Clash.Unique                      (fromGhcUnique)
 import Clash.Util
 import Clash.Util.Supply                 (Supply, freshId)
@@ -399,13 +400,20 @@ isSignalType tcm ty = go HashSet.empty ty
 
     go _ _ = False
 
+-- ClockN wraps Proxy in Haskell but represents a clock port in HDL.
+portTypeView :: TyConMap -> Type -> TypeView
+portTypeView tcm ty
+  | v@(TyConApp tc _) <- tyView ty, nameOcc tc == showt ''Signal.ClockN = v
+  | Just inner <- coreView1 tcm ty = portTypeView tcm inner
+  | otherwise = tyView ty
+
 -- | Determines whether given type is an (alias of en) Enable line.
 isEnable
   :: TyConMap
   -> Type
   -> Bool
 isEnable m ty0
-  | TyConApp (nameOcc -> "Clash.Signal.Internal.Enable") _ <- tyView ty0 = True
+  | TyConApp (nameOcc -> $(namePat ''Signal.Enable)) _ <- tyView ty0 = True
   | Just ty1 <- coreView1 m ty0 = isEnable m ty1
 isEnable _ _ = False
 
@@ -414,11 +422,10 @@ isClockOrReset
   :: TyConMap
   -> Type
   -> Bool
-isClockOrReset m (coreView1 m -> Just ty)    = isClockOrReset m ty
-isClockOrReset _ (tyView -> TyConApp tcNm _) = case nameOcc tcNm of
-  "Clash.Signal.Internal.Clock" -> True
-  "Clash.Signal.Internal.ClockN" -> True
-  "Clash.Signal.Internal.Reset" -> True
+isClockOrReset m (portTypeView m -> TyConApp tcNm _) = case nameOcc tcNm of
+  $(namePat ''Signal.Clock) -> True
+  $(namePat ''Signal.ClockN) -> True
+  $(namePat ''Signal.Reset) -> True
   _ -> False
 isClockOrReset _ _ = False
 
@@ -618,7 +625,7 @@ shouldSplit
 shouldSplit tcm (tyView ->  TyConApp (nameOcc -> "Clash.Explicit.SimIO.SimIO") [tyArg]) =
   -- We also look through `SimIO` to find things like Files
   shouldSplit tcm tyArg
-shouldSplit tcm ty = shouldSplit0 tcm (tyView (coreView tcm ty))
+shouldSplit tcm ty = shouldSplit0 tcm (portTypeView tcm ty)
 
 -- | Worker of 'shouldSplit', works on 'TypeView' instead of 'Type'
 shouldSplit0
@@ -631,7 +638,7 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
   , let dcArgs = substArgTys dc tyArgs
   , let dcArgsLen = length dcArgs
   , dcArgsLen > 1
-  , let dcArgVs = map (tyView . coreView tcm) dcArgs
+  , let dcArgVs = map (portTypeView tcm) dcArgs
   = if any shouldSplitTy dcArgVs && not (isHidden tcNm tyArgs) then
       Just ( mkApps (Data dc) . (map Right tyArgs ++) . map Left
            , Projections
@@ -647,7 +654,7 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
   , n > 1
   , Just tc <- UniqMap.lookup tcNm tcm
   , [nil,cons] <- tyConDataCons tc
-  = if shouldSplitTy (tyView (coreView tcm argTy)) then
+  = if shouldSplitTy (portTypeView tcm argTy) then
       Just ( mkVec nil cons argTy n
            , Projections (\is0 subj -> mapM (mkVecSelector is0 subj) [0..n-1])
            , replicate (fromInteger n) argTy)
@@ -691,14 +698,14 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
                          , "GHC.Classes.CTuple2", "GHC.Internal.Classes.CTuple2"
                          ]
     && splitTy (tyView (stripIP a1))
-    && nameOcc a2Nm == "Clash.Signal.Internal.KnownDomain"
+    && nameOcc a2Nm == showt ''Signal.KnownDomain
   isHidden _ _ = False
 
   splitTy (TyConApp tcNm0 _)
-    = nameOcc tcNm0 `elem` [ "Clash.Signal.Internal.Clock"
-                           , "Clash.Signal.Internal.ClockN"
-                           , "Clash.Signal.Internal.Reset"
-                           , "Clash.Signal.Internal.Enable"
+    = nameOcc tcNm0 `elem` [ $(textNameLit ''Signal.Clock)
+                           , $(textNameLit ''Signal.ClockN)
+                           , $(textNameLit ''Signal.Reset)
+                           , $(textNameLit ''Signal.Enable)
                            -- iverilog doesn't like it when we put file handles
                            -- in a bitvector, so we need to make sure Clash
                            -- splits them off
