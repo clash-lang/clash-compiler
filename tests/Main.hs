@@ -897,6 +897,7 @@ runClashTest t3105Env = defaultMain
         , runTest "T3477_readback_sharing" def
         , runTest "T3587" def{hdlSim=[]}
         , runTest "T3587b" def{hdlSim=[]}
+        , outputTest "T3610" def{hdlTargets=[Verilog], hdlSim=[]}
         , runTest "T3612" def
         , runTest "T3613" def
         , runTest "T3613b" def

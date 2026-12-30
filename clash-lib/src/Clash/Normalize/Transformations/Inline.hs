@@ -74,8 +74,9 @@ import qualified Clash.Core.Term as Term
 import Clash.Core.Term
   ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..)
   , bindView, collectArgs, collectArgsTicks, collectTicks, mkApps , mkTicks
-  , stripTicks)
-import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
+  , stripTicks, walkTerm)
+import Clash.Core.TermInfo (isLocalVar, isPolyFun, termSizeSmallerThan)
+import Clash.Core.TyCon (TyConMap)
 import Clash.Core.Type
   (TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
 import Clash.Core.Util (isSignalType, primUCo, renameIds)
@@ -402,14 +403,18 @@ inlineCleanupWorker
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
 inlineCleanupWorker (TransformContext is0 _) node (bindView -> (binds, mkBind)) body = do
   prims <- Lens.view primitives
+  tcm <- Lens.view tcCache
   -- For all let-bindings, count the number of times they are referenced.
   -- We only inline let-bindings which are referenced only once, otherwise
-  -- we would lose sharing.
+  -- we would lose sharing. See Note [Sharing in function arguments of
+  -- primitives] for why references in those arguments count twice.
   let is1       = extendInScopeSetList is0 (map fst binds)
       bindsFvs  = map (\(v,e) -> (v,((v,e),countFreeOccurances e))) binds
-      allOccs   = List.foldl' (unionVarEnvWith (+)) emptyVarEnv
-                $ map (snd.snd) bindsFvs
       bodyFVs   = Lens.foldMapOf freeLocalIds unitVarSet body
+      funArgOccs = sharedOccs prims bodyFVs (mkVarEnv bindsFvs) emptyVarEnv
+                 $ concatMap (primFunArgFVs tcm . snd) binds
+      allOccs   = List.foldl' (unionVarEnvWith (+)) funArgOccs
+                $ map (snd.snd) bindsFvs
       (il,keep) = List.partition (isInteresting allOccs prims bodyFVs)
                                  bindsFvs
       keep'     = inlineBndrsCleanup is1 (mkVarEnv il) emptyVarEnv
@@ -419,6 +424,28 @@ inlineCleanupWorker (TransformContext is0 _) node (bindView -> (binds, mkBind)) 
      | null keep' -> changed body
      | otherwise -> changed (Let (mkBind keep') body)
   where
+    -- Count two occurrences for the given variables, and for the variables that
+    -- would end up in the same place because the let-binding referencing them is
+    -- inlined regardless of its number of occurrences.
+    sharedOccs
+      :: CompiledPrimMap
+      -> VarSet
+      -> VarEnv ((Id, Term), VarEnv Int)
+      -> VarEnv Int
+      -> [Id]
+      -> VarEnv Int
+    sharedOccs prims bodyFVs bindsEnv = go
+     where
+      go occs [] = occs
+      go occs (v:vs)
+        | v `elemVarEnv` occs = go occs vs
+        | Just b@((_,e),_) <- lookupVarEnv v bindsEnv
+        , isInteresting occs1 prims bodyFVs (v,b)
+        = go occs1 (Lens.toListOf freeLocalIds e <> vs)
+        | otherwise = go occs1 vs
+       where
+        occs1 = extendVarEnv v 2 occs
+
     -- Determine whether a let-binding is interesting to inline
     isInteresting
       :: VarEnv Int
@@ -500,6 +527,31 @@ inlineCleanupWorker (TransformContext is0 _) node (bindView -> (binds, mkBind)) 
 
     isInteresting _ _ _ _ = False
 {-# SCC inlineCleanupWorker #-}
+
+-- | Free local variables of the function arguments of primitives, e.g. those of
+-- @f@ in @map f xs@.
+primFunArgFVs :: TyConMap -> Term -> [Id]
+primFunArgFVs tcm = concat . walkTerm go
+ where
+  go (App f arg)
+    | (Prim _, _) <- collectArgs f
+    , isPolyFun tcm arg
+    = Just (Lens.toListOf freeLocalIds arg)
+  go _ = Nothing
+
+{- Note [Sharing in function arguments of primitives]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Higher-order primitives can instantiate their function argument any number of
+times. In:
+
+    let a = x * y
+    in  map (f a) xs
+
+`a` is referenced once, but inlining it would create a multiplier for every
+element of `xs`. Hence, `inlineCleanup` counts such references twice.
+
+In `map (f b) xs`, where `b = (a, y)`, we need to do the same for `a`: data
+constructors are always inlined, and would take `a` along. See issue #3610. -}
 
 {- [Note] relation `collapseRHSNoops` and `inlineCleanup`
 The `collapseRHSNoops` transformation replaces functions/primitives that are the identity
