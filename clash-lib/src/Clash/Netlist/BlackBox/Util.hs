@@ -31,6 +31,7 @@ module Clash.Netlist.BlackBox.Util
     , extractLiterals
     , renderBlackBox
     , getUsedArguments
+    , getRepeatedArguments
     , canonicalizeDataFilePath
     , addFilePath
     , exprToString
@@ -46,6 +47,7 @@ import           Control.Monad                   (forM, (<=<), filterM)
 import           Control.Monad.Identity          (runIdentity)
 import           Control.Monad.Extra             (ifM)
 import           Control.Monad.State             (State, StateT (..), lift, gets)
+import           Data.Bifunctor                  (first)
 import           Data.Bitraversable              (bitraverse)
 import           Data.Bool                       (bool)
 import           Data.Coerce                     (coerce)
@@ -54,12 +56,13 @@ import           Data.Foldable                   (foldrM)
 import           Data.Hashable                   (Hashable (..))
 import qualified Data.HashMap.Strict             as HashMap
 import qualified Data.IntMap                     as IntMap
-import           Data.List                       (nub)
+import           Data.List                       (maximumBy, nub)
 import           Data.List.Extra                 (indexMaybe)
 import qualified Data.Map                        as Map
 import           Data.Map                        (Map)
 import           Data.Maybe                      (mapMaybe, maybeToList, fromJust)
 import           Data.Monoid                     (Ap(getAp))
+import           Data.Ord                        (comparing)
 import qualified Data.Set                        as Set
 import           Data.Set                        (Set)
 import qualified Data.Text
@@ -1424,6 +1427,35 @@ getUsedArguments (N.BBTemplate t) = nub (concatMap (walkElement matchArg) t)
         Vars _ -> Nothing
         CtxName -> Nothing
         EscapedSymbol _ -> Nothing
+
+-- | Collect the arguments whose expression can end up more than once in a single
+-- rendering of this blackbox. All ~VARs of an argument share one assignment, so
+-- together they count as one occurrence.
+getRepeatedArguments :: N.BlackBox -> [Int]
+getRepeatedArguments (N.BBFunction {}) = []
+getRepeatedArguments (N.BBTemplate t) =
+  filter (\i -> total (go i t) > 1) (nub (concatMap (walkElement matchArg) t))
+  where
+    matchArg (Arg i) = Just i
+    matchArg _       = Nothing
+
+    total (args, var) = args + fromEnum var
+
+    go :: Int -> [Element] -> (Int, Bool)
+    go i es = (sum (map fst occs), any snd occs)
+      where
+        occs = map (goElement i) es
+
+    goElement i el = case el of
+      Arg j | i == j -> (1, False)
+      ToVar _ j | i == j -> (0, True)
+      -- Only one of the branches is rendered
+      IF _ esT esF -> maximumBy (comparing total) [go i esT, go i esF]
+      BV _ es _ -> go i es
+      SigD es _ -> go i es
+      Component (Decl _ _ args) -> go i (concatMap fst args)
+      Repeat es _ -> first (* 2) (go i es)
+      _ -> (0, False)
 
 onBlackBox
   :: (BlackBoxTemplate -> r)
