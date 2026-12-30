@@ -169,7 +169,7 @@
     kind: Expression
     type: 'bitInteger :: Int
       -> Integer'
-    template: 1 << ~ARG[0]
+    template: ~SIZE[~TYPO]'sd1 << ~ARG[0]
     warning: 'GHC.Integer.Type.bitInteger: Integers are dynamically sized in simulation,
       but fixed-length after synthesis. Use carefully.'
 - BlackBox:

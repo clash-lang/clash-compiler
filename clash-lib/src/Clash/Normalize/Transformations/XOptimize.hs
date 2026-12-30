@@ -103,7 +103,9 @@ xOptimizeSingle is subj (DataPat dc tvs vars, expr) = do
   let fieldTys = fmap coreTypeOf vars
   lets <- Monad.zipWithM (mkFieldSelector is subjId dc tvs fieldTys) vars [0..]
 
-  changed (Let (Rec ((subjId, subj) : lets)) expr)
+  -- Not one 'Rec': the pattern variables could then capture free variables of
+  -- the subject.
+  changed (Let (NonRec subjId subj) (foldr (Let . uncurry NonRec) expr lets))
 
 xOptimizeSingle _ _ (_, expr) = changed expr
 
@@ -121,7 +123,8 @@ xOptimizeMany is subj ty defs@(d:ds)
   | isAnyDefault defs = changed (Case subj ty defs)
   | otherwise = do
       newAlt <- xOptimizeSingle is subj d
-      changed (Case subj ty $ ds <> [(DefaultPat, newAlt)])
+      -- In Core, default patterns always come first
+      changed (Case subj ty ((DefaultPat, newAlt) : ds))
  where
   isAnyDefault :: [Alt] -> Bool
   isAnyDefault = any ((== DefaultPat) . fst)

@@ -34,14 +34,14 @@ import           Control.Monad.Reader             (runReaderT)
 import           Control.Monad.State.Strict       (State, runStateT, runState)
 import           Data.Bifunctor                   (first, second)
 import           Data.Char                        (ord)
-import           Data.Either                      (partitionEithers, rights)
+import           Data.Either                      (lefts, partitionEithers, rights)
 import           Data.Foldable                    (foldlM)
 import           Data.List                        (elemIndex, partition)
 import           Data.List.Extra                  (zipEqual)
 import           Data.List.NonEmpty               (NonEmpty (..))
 import qualified Data.List.NonEmpty.Extra         as NE
 import           Data.Maybe
-  (listToMaybe, fromMaybe)
+  (fromMaybe, isJust, listToMaybe)
 import qualified Data.Map.Ordered                 as OMap
 import qualified Data.Set                         as Set
 import qualified Data.Text                        as StrictText
@@ -56,12 +56,14 @@ import           Clash.Annotations.BitRepresentation.ClashLib
 import           Clash.Annotations.BitRepresentation.Internal
   (CustomReprs, DataRepr'(..), ConstrRepr'(..), getDataRepr, getConstrRepr)
 import           Clash.Core.DataCon               (DataCon (..))
+import           Clash.Core.FreeVars              (freeIds)
 import           Clash.Core.HasType
 import           Clash.Core.Literal               (Literal (..))
 import           Clash.Core.Name                  (Name(..), isIdentifierText)
 import           Clash.Core.Pretty                (showPpr)
+import           Clash.Core.Subst                 (mkSubst, substTm)
 import           Clash.Core.Term
-  (IsMultiPrim (..), PrimInfo (..), mpi_resultTypes,  Alt, Pat (..), Term (..),
+  (Bind (..), IsMultiPrim (..), PrimInfo (..), Alt, Pat (..), Term (..),
    TickInfo (..), collectArgs, collectArgsTicks,
    bindToList, collectTicks, mkApps, mkTicks, stripTicks)
 import qualified Clash.Core.Term                  as Core
@@ -70,11 +72,11 @@ import           Clash.Core.Type
   (Type (..), coreView1, splitFunForallTy, splitCoreFunForallTy)
 import           Clash.Core.TyCon                 (TyConMap)
 import           Clash.Core.TysPrim               (integerPrimTy, naturalPrimTy)
-import           Clash.Core.Util                  (splitShouldSplit)
+import           Clash.Core.Util                  (hasReg, shouldSplit, splitShouldSplit)
 import           Clash.Core.Var                   (Id, Var (..), isGlobalId)
 import           Clash.Core.VarEnv
-  (VarEnv, emptyInScopeSet, emptyVarEnv, extendVarEnv, lookupVarEnv,
-   lookupVarEnv')
+  (VarEnv, emptyInScopeSet, emptyVarEnv, extendInScopeSetList, extendVarEnv,
+   lookupVarEnv, lookupVarEnv', mkInScopeSet, unitVarSet)
 import           Clash.Driver.Types               (BindingMap, Binding(..), ClashEnv(..), ClashOpts (..))
 import           Clash.Netlist.BlackBox
 import qualified Clash.Netlist.Id                 as Id
@@ -317,7 +319,7 @@ mkNetDecl :: (Id, Term) -> NetlistMonad [Declaration]
 mkNetDecl (id_,tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withTicks ticks $ \_ -> do
 
   lAttrs <- Lens.view localAttrs
-  hwTy0 <- unsafeCoreTypeToHWTypeM' $(curLoc) (coreTypeOf id_)
+  hwTy0 <- stripFiltered <$> unsafeCoreTypeToHWTypeM $(curLoc) (coreTypeOf id_)
   let hwTy = case hwTy0 of
         Annotated attrs hty0 -> Annotated (attrs ++ lAttrs) hty0
         hty0 -> annotated lAttrs hty0
@@ -351,7 +353,8 @@ mkNetDecl (id_,tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withT
         netdecl i typ resInit =
           NetDecl' srcNote (Id.unsafeFromCoreId i) typ resInit
 
-      hwTys <- mapM (unsafeCoreTypeToHWTypeM' $(curLoc)) (mpi_resultTypes mpInfo)
+      -- The types in 'mpInfo' still contain the type variables of the primitive
+      hwTys <- mapM (unsafeCoreTypeToHWTypeM' $(curLoc) . coreTypeOf) res
       pure (zipWith3 netdecl res hwTys resInits1)
 
     singleDecl srcNote hwTy = do
@@ -392,7 +395,7 @@ mkNetDecl (id_,tm) | (_,_,ticks) <- collectArgsTicks tm = preserveVarEnv $ withT
       go _ _ = pure []
 
       go' pNm bbCtx nmD = do
-        (bbTempl, templDecl) <- prepareBlackBox pNm nmD bbCtx
+        (bbTempl, templDecl) <- prepareBlackBox Concurrent pNm nmD bbCtx
         case templDecl of
           [] ->
             return (BlackBoxE pNm [] [] [] bbTempl bbCtx False)
@@ -509,6 +512,19 @@ mkSelection declType bndr scrut altTy alts0 tickDecls = do
   ite <- Lens.use backEndITE
   altHTy <- unsafeCoreTypeToHWTypeM' $(curLoc) altTy
   let e = Case scrut altTy (NE.toList alts0)
+  case declType of
+    Sequential | hasReg tcm altTy ->
+      throw (ClashException sp ($(curLoc) ++ "\n" ++ [I.i|
+        Can't select a register, or a value that contains one, at run time:
+
+          #{showPpr e}
+
+        A register is translated to a variable, and selecting one copies its value,
+        so writes would be lost. This is also an error if the function only reads
+        from it. Read from or write to the registers in the alternatives instead, or
+        select only the other parts of the value.
+      |]) Nothing)
+    _ -> pure ()
   case iteAlts scrutHTy alts0 of
     Just (altT,altF)
       | ite
@@ -799,7 +815,10 @@ mkFunApp declType dstId fun args tickDecls = do
       case args of
         [] -> do
           -- TODO: Figure out what to do with zero-width constructs
-          assn <- contAssign dstId (Identifier (Id.unsafeFromCoreId fun) Nothing)
+          let expr = Identifier (Id.unsafeFromCoreId fun) Nothing
+          assn <- case declType of
+            Concurrent -> contAssign dstId expr
+            Sequential -> procAssign Blocking dstId expr
           pure [assn]
         _ -> error [I.i|
           Netlist generation encountered a local function. This should not
@@ -858,6 +877,16 @@ mkExpr bbEasD declType bndr app =
         hwTy:_ -> hwTy
         _ -> error ("internal error: unable to extract sufficient hwTys from: " <> show bndr)
   let invalid kind = throw (ClashException sp ($(curLoc) ++ "Not in normal form: " ++ kind ++ "\n\n" ++ showPpr app) Nothing)
+      suffixBndr suffix = case bndr of
+        MultiId _ -> throw (ClashException sp ($(curLoc) ++ "\n" ++ [I.i|
+          Can't translate an expression with more than one result:
+
+            #{showPpr app}
+
+          An initial state of 'mealyIO' with more than one register can't be the
+          result of a 'case' or an 'if', or of a function that isn't inlined.
+        |]) Nothing)
+        _ -> Id.suffix (netlistId1 id Id.unsafeFromCoreId bndr) suffix
   case appF of
     Data dc -> mkDcApplication declType hwTys bndr dc tmArgs
     Prim pInfo -> mkPrimitive False bbEasD declType bndr pInfo args tickDecls
@@ -869,7 +898,7 @@ mkExpr bbEasD declType bndr app =
             return (Identifier (Id.unsafeFromCoreId f) Nothing, [])
       | not (null tyArgs) -> invalid "Var-application with type arguments"
       | otherwise -> do
-          argNm <- Id.suffix (netlistId1 id Id.unsafeFromCoreId bndr) "fun_arg"
+          argNm <- suffixBndr "fun_arg"
           decls  <- mkFunApp declType argNm f tmArgs tickDecls
           if isVoid hwTyA then
             return (Noop, decls)
@@ -879,7 +908,7 @@ mkExpr bbEasD declType bndr app =
                    , NetDecl Nothing argNm hwTyA : decls)
     Case scrut ty' [alt] -> mkProjection declType bbEasD bndr scrut ty' alt
     Case scrut tyA (alt:alts) -> do
-      argNm <- Id.suffix (netlistId1 id Id.unsafeFromCoreId bndr) "sel_arg"
+      argNm <- suffixBndr "sel_arg"
       decls  <- mkSelection declType (NetlistId argNm (netlistTypes1 bndr))
                             scrut tyA (alt :| alts) tickDecls
       if isVoid hwTyA then
@@ -889,7 +918,19 @@ mkExpr bbEasD declType bndr app =
         return ( Identifier argNm Nothing
                , NetDecl' Nothing argNm hwTyA Nothing:decls)
     Case _ _ [] -> invalid "No case alternatives\n\n"
-    Let (bindToList -> binders) body -> do
+    Let binds0 body0 -> do
+      -- 'mkUniqueNormalized' only renames the outermost let-binders
+      let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet appF)
+          (ids0, rhss0) = unzip (bindToList binds0)
+      (ids1, subst) <- mkUnique (mkSubst (extendInScopeSetList is0 ids0)) ids0
+      let rename = substTm "mkExpr.Let" subst
+          rhss1 = case binds0 of
+            NonRec {} -> rhss0
+            Rec {} -> map rename rhss0
+          body = rename body0
+      binders <- case declType of
+        Concurrent -> pure (zip ids1 rhss1)
+        Sequential -> sortSequentialBindings (zip ids1 rhss1)
       netDecls <- concatMapM mkNetDecl binders
       decls    <- concatMapM (uncurry (mkDeclarations' declType)) binders
       (bodyE,bodyDecls) <- mkExpr bbEasD declType bndr (mkApps (mkTicks body ticks) args)
@@ -1000,7 +1041,8 @@ mkProjection declType mkDec bndr scrut altTy alt@(pat,v) = do
           -- projected out of and the field, e.g. @s_mode@ for the field
           -- @mode@ of a signal @s@
           scrutNm' <- case (modifier, fieldLabel) of
-            (Just _, Just label) -> Id.suffix selId label
+            (Just _, Just label)
+              | not (isTemplateHole selId) -> Id.suffix selId label
             _ -> Id.next scrutNm
           scrutDecl <- mkInit declType assignTy scrutNm' vHwTy extractExpr
           return (Identifier scrutNm' Nothing, scrutDecl ++ decls)
@@ -1010,6 +1052,11 @@ mkProjection declType mkDec bndr scrut altTy alt@(pat,v) = do
     nestModifier Nothing  m          = m
     nestModifier m Nothing           = m
     nestModifier (Just m1) (Just m2) = Just (Nested m1 m2)
+
+    -- The function argument of a primitive refers to its own arguments with
+    -- holes such as @~ARGN[0][1]@. They are filled in with arbitrary HDL later,
+    -- so they can't be part of a name.
+    isTemplateHole = StrictText.isPrefixOf "~" . Id.toText
 
 -- | Generate an expression for a DataCon application occurring on the RHS of a let-binder
 mkDcApplication
@@ -1146,9 +1193,10 @@ mkDcApplication declType [dstHType] bndr dc args = do
         error $ $(curLoc) ++ "mkDcApplication undefined for: " ++ show (dstHType,dc,args,argHWTys)
 
 -- Handle MultiId assignment
-mkDcApplication declType dstHTypes (MultiId argNms) _ args = do
+mkDcApplication declType dstHTypes (MultiId argNms) dc args0 = do
   tcm                 <- Lens.view tcCache
-  let argTys          = map (inferCoreTypeOf tcm) args
+  let args            = splitConArgs tcm dc args0
+      argTys          = map (inferCoreTypeOf tcm) args
   argHWTys            <- mapM coreTypeToHWTypeM' argTys
   -- Filter out the arguments of hwtype `Void` and only translate
   -- them to the intermediate HDL afterwards
@@ -1173,3 +1221,22 @@ mkDcApplication declType dstHTypes (MultiId argNms) _ args = do
     error "internal error"
 
 mkDcApplication _ _ _ _ _ = error "internal error"
+
+-- | Split the arguments of a constructor of a type that 'shouldSplit' the same
+-- way as 'splitShouldSplit' splits that type: products inside the product are
+-- split too, and a vector is split into its elements.
+splitConArgs :: HasCallStack => TyConMap -> DataCon -> [Term] -> [Term]
+splitConArgs tcm = go
+ where
+  go dc args = case nameOcc (dcName dc) of
+    "Clash.Sized.Vector.Nil" -> []
+    "Clash.Sized.Vector.Cons" | [_co, x, xs] <- args -> splitArg x <> splitCon xs
+    _ -> concatMap splitArg args
+
+  splitArg arg
+    | isJust (shouldSplit tcm (inferCoreTypeOf tcm arg)) = splitCon arg
+    | otherwise = [arg]
+
+  splitCon tm = case collectArgs tm of
+    (Data dc, args) -> go dc (lefts args)
+    _ -> error $ $(curLoc) ++ "Not a constructor application: " ++ showPpr tm

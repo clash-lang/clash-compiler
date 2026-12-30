@@ -72,7 +72,7 @@ import Clash.Core.Name
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst
 import Clash.Core.Term
-  ( Term(..), TickInfo, collectArgs, collectArgsTicks, mkApps, mkTmApps, mkTicks, patIds, Bind(..)
+  ( Term(..), TickInfo(..), collectArgs, collectArgsTicks, mkApps, mkTmApps, mkTicks, patIds, Bind(..)
   , patVars, mkAbstraction, PrimInfo(..), WorkInfo(..), IsMultiPrim(..), PrimUnfolding(..))
 import Clash.Core.TermInfo (isLocalVar, isVar, isPolyFun)
 import Clash.Core.TyCon (TyConMap, tyConDataCons)
@@ -83,8 +83,8 @@ import Clash.Core.TysPrim
 import Clash.Core.Util (listToLets)
 import Clash.Core.Var (Var(..), Id, TyVar, mkTyVar)
 import Clash.Core.VarEnv
-  ( InScopeSet, extendInScopeSet, extendInScopeSetList
-  , lookupVarEnv, mkInScopeSet, mkVarSet, unionInScope, elemVarSet)
+  ( InScopeSet, elemInScopeSet, extendInScopeSet, extendInScopeSetList
+  , lookupVarEnv, mkInScopeSet, mkVarSet, uniqAway, unionInScope, elemVarSet)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Debug (traceIf, traceM)
 import Clash.Driver.Types (Binding(..), TransformationInfo(..), hasTransformationInfo)
@@ -97,8 +97,8 @@ import Clash.Rewrite.Types
   ( TransformContext(..), bindings, censor, curFun, extra, tcCache
   , workFreeBinders, debugOpts, topEntities, specializationLimit)
 import Clash.Rewrite.Util
-  ( mkBinderFor, mkDerivedName, mkFunction, mkTmBinderFor, setChanged, changed
-  , isUntranslatableType, normalizeTermTypes, normalizeId, whnfRW)
+  ( findAlphaEquivalentBinder, mkBinderFor, mkDerivedName, mkFunction, mkTmBinderFor
+  , setChanged, changed, evalPrim, isUntranslatableType, normalizeTermTypes, normalizeId)
 import Clash.Rewrite.WorkFree (isWorkFree)
 import Clash.Normalize.Types
   ( NormRewrite, NormalizeSession, specialisationCache, specialisationHistory)
@@ -190,6 +190,11 @@ import Clash.Util (ClashException(..))
 -- of the application w.r.t. the free variables in the argument part of the
 -- application. It is okay to over-approximate in this case and deshadow w.r.t
 -- the current InScopeSet.
+--
+-- That is not enough on its own: work-free arguments are substituted as they
+-- are, so their binders end up in the function part without being deshadowed.
+-- So 'appProp' also renames each binder it moves arguments under if that
+-- binder is already in scope.
 appProp :: Transformation
 appProp = toTransformation "applicationPropagation"
   (onAppNode 'appPropWorker <> onTyAppNode 'appPropWorker)
@@ -216,27 +221,29 @@ appPropWorker ctx@(TransformContext is _) node = case node of
 
   go is0 (Lam v e) (Left arg:args) ticks = do
     setChanged
+    tcm <- Lens.view tcCache
     bndrs <- Lens.use bindings
-    orM [pure (isVar arg), isWorkFree workFreeBinders bndrs arg] >>= \case
+    orM [pure (isVar arg), isWorkFree workFreeBinders tcm bndrs arg] >>= \case
       True ->
         let subst = extendIdSubst (mkSubst is0) v arg in
         (`mkTicks` ticks) <$> go is0 (substTm "appProp.AppLam" subst e) args []
       False ->
-        let is1 = extendInScopeSet is0 v in
-        Let (NonRec v arg) <$> go is1 (deShadowTerm is1 e) args ticks
+        -- See Note [AppProp no shadowing]
+        let v1 = uniqAway is0 v
+            is1 = extendInScopeSet is0 v1
+            subst = extendIdSubst (mkSubst is1) v (Var v1)
+        in Let (NonRec v1 arg) <$> go is1 (substTm "appProp.AppLam" subst e) args ticks
 
-  go is0 (Let (NonRec i x) e) args@(_:_) ticks = do
+  go is0 (Let bs0 e0) args@(_:_) ticks = do
     setChanged
-    let is1 = extendInScopeSet is0 i
-    -- XXX: binding should already be deshadowed w.r.t. 'is0'
-    Let (NonRec i x) <$> go is1 e args ticks
-
-  go is0 (Let (Rec vs) e) args@(_:_) ticks = do
-    setChanged
-    let vbs  = map fst vs
-        is1  = extendInScopeSetList is0 vbs
-    -- XXX: 'vs' should already be deshadowed w.r.t. 'is0'
-    Let (Rec vs) <$> go is1 e args ticks
+    -- See Note [AppProp no shadowing]
+    let letBndrs (NonRec i _) = [i]
+        letBndrs (Rec vs) = map fst vs
+        (bs1, e1)
+          | any (`elemInScopeSet` is0) (letBndrs bs0) = deshadowLetExpr is0 bs0 e0
+          | otherwise = (bs0, e0)
+        is1 = extendInScopeSetList is0 (letBndrs bs1)
+    Let bs1 <$> go is1 e1 args ticks
 
   go is0 (TyLam tv e) (Right t:args) ticks = do
     setChanged
@@ -266,8 +273,11 @@ appPropWorker ctx@(TransformContext is _) node = case node of
 
   go _ fun args ticks = return (mkApps (mkTicks fun ticks) args)
 
-  goAlt is0 args0 (p,e) = do
-    let (tvs,ids) = patIds p
+  goAlt is0 args0 alt0 = do
+    -- See Note [AppProp no shadowing]
+    let (p,e) | any (`elemInScopeSet` is0) (patVars (fst alt0)) = deShadowAlt is0 alt0
+              | otherwise = alt0
+        (tvs,ids) = patIds p
         is1       = extendInScopeSetList (extendInScopeSetList is0 tvs) ids
     (p,) <$> go is1 e args0 []
 
@@ -282,7 +292,7 @@ appPropWorker ctx@(TransformContext is _) node = case node of
     bndrs <- Lens.use bindings
     let argTy = inferCoreTypeOf tcm arg
         ty1   = applyFunTy tcm ty0 argTy
-    orM [pure (isVar arg), isWorkFree workFreeBinders bndrs arg] >>= \case
+    orM [pure (isVar arg), isWorkFree workFreeBinders tcm bndrs arg] >>= \case
       True -> do
         (ty2,ls1,args1) <- goCaseArg isA0 ty1 ls0 args0
         return (ty2,ls1,Left arg:args1)
@@ -316,11 +326,7 @@ constantSpecWorker ctx@(TransformContext is0 tfCtx) e e1 e2
            -- because we have observed long running compile times when having
            -- recursively defined constants, see:
            -- https://github.com/clash-lang/clash-compiler/issues/3129
-            e2Red <- case collectArgs e2 of
-                           (Prim p0, _) -> whnfRW False ctx e2 $ \_ctx1 e2Red -> case e2Red of
-                             (collectArgs -> (Prim p1, _)) | primName p0 == primName p1 -> return e2
-                             _ -> changed e2Red
-                           _ -> return e2
+            e2Red <- evalPrim ctx e2
             specialize ctx (App e1 e2Red)
          else do
            -- Parts of e2 are constant
@@ -358,8 +364,10 @@ cache. Consider these applications which differ only by ticks:
 
 If one of these had been specialized, the other two would hit that term in the
 specialization cache, saving Clash from having to re-do work which is in effect
-the same. To preserve this behavior, we strip all ticks from the keys for the
-specialization cache, see 'specCacheKey'.
+the same. To preserve this behavior, we strip ticks from the keys for the
+specialization cache, see 'specCacheKey'. The exception is 'Attributes': these
+end up on a register in the HDL, so a function specialized on an argument with
+other attributes is a different function.
 
 TODO While this preserves the old behavior, the old behavior is likely not
 quite what we want. Using a value from the specialization cache may change the
@@ -384,8 +392,8 @@ specialization cache.
 -}
 
 -- | Prepare a term for use as a key in the specialization cache: strip all
--- ticks (see Note [ticks and specialization]) and replace small bignum
--- constants by literals (see Note [bignum literals and specialization]).
+-- ticks but attributes (see Note [ticks and specialization]) and replace small
+-- bignum constants by literals (see Note [bignum literals and specialization]).
 specCacheKey :: Term -> Term
 specCacheKey = go
  where
@@ -401,6 +409,7 @@ specCacheKey = go
   go (Let bs x) = Let (goBinds bs) (go x)
   go (Case x ty alts) = Case (go x) ty (fmap go <$> alts)
   go (Cast x a b) = Cast (go x) a b
+  go (Tick (Attributes ty attrs) x) = Tick (Attributes ty (go attrs)) (go x)
   go (Tick _ x) = go x
   go x = x
 
@@ -601,12 +610,13 @@ specialize' _ctx _ (appE,args,ticks) (Left specArg) = do
       newBody = mkAbstraction specArg specBndrs
   -- See if there's an existing binder that's alpha-equivalent to the
   -- specialized function
-  existing <- UniqMap.filter ((`aeqTerm` newBody) . bindingTerm) <$> Lens.use bindings
+  existing <- findAlphaEquivalentBinder newBody
   -- Create a new function if an alpha-equivalent binder doesn't exist
-  newf <- case UniqMap.elems existing of
-    [] -> do (cf,sp) <- Lens.use curFun
-             mkFunction (appendToName (varName cf) "_specF") sp NoUserInlinePrag newBody
-    (b:_) -> return (bindingId b)
+  newf <- case existing of
+    Nothing -> do
+      (cf,sp) <- Lens.use curFun
+      mkFunction (appendToName (varName cf) "_specF") sp NoUserInlinePrag newBody
+    Just f -> return f
   -- Create specialized argument
   let newArg  = Left $ mkApps (Var newf) specVars
   -- Use specialized argument
@@ -788,7 +798,9 @@ zeroWidthTypeElem tcm ty = do
 
        case tyConDataCons tc of
          [dc] -> do
-           zwArgs <- traverse (zeroWidthTypeElem tcm) (dcArgTys dc)
+           -- Core has no constructors for newtypes, 'normalizeType' looks
+           -- through them
+           zwArgs <- traverse (zeroWidthTypeElem tcm . normalizeType tcm) (dcArgTys dc)
            return (mkTmApps (Data dc) zwArgs)
 
          _ ->

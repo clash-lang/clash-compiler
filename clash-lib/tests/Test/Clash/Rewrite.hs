@@ -89,7 +89,8 @@ instance Default RewriteEnv where
   def = RewriteEnv
     { _clashEnv = ClashEnv
         { envOpts = defClashOpts { opt_debug = debugSilent }
-        , envTyConMap = UniqMap.singletonUnique intTyCon
+        , envTyConMap =
+            UniqMap.fromList [(C.tyConUniq tc, tc) | tc <- [intTyCon, pairTyCon]]
         , envTupleTyCons = IntMap.empty
         , envPrimitives = HashMap.empty
         , envCustomReprs = buildCustomReprs []
@@ -604,9 +605,13 @@ intTy = parseTyConTy "Int"
 
 -- | The type constructor of 'intTy'. The default 'RewriteEnv' knows it.
 intTyCon :: C.TyCon
-intTyCon = C.PrimTyCon (C.nameUniq nm) nm C.liftedTypeKind 0
+intTyCon = parseTyCon "Int"
+
+-- | A type constructor without arguments, with the name 'parseTyConTy' uses
+parseTyCon :: HasCallStack => String -> C.TyCon
+parseTyCon s = C.PrimTyCon (C.nameUniq nm) nm C.liftedTypeKind 0
  where
-  nm = parseTyConName "Int"
+  nm = parseTyConName s
 
 -- | An 'C.Id' with the given scope, name sort, human readable name, unique, and
 -- type
@@ -652,6 +657,10 @@ mkDataCon nm uniq univTvs extTvs argTys resTy = C.MkData
 -- | @Pair@, a data type with a single constructor 'pairDataCon'
 pairTy :: C.Type
 pairTy = parseTyConTy "Pair"
+
+-- | The type constructor of 'pairTy'. The default 'RewriteEnv' knows it.
+pairTyCon :: C.TyCon
+pairTyCon = parseTyCon "Pair"
 
 -- | @MkPair :: Int -> Int -> Pair@
 pairDataCon :: C.DataCon

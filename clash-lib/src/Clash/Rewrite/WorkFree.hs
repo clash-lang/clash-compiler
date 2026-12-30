@@ -23,6 +23,7 @@ module Clash.Rewrite.WorkFree
 import Control.Lens (Lens')
 import Control.Monad.Extra (allM, andM, eitherM)
 import Control.Monad.State.Class (MonadState)
+import Data.Either (lefts, rights)
 import qualified Data.Text.Extra as Text
 import GHC.Stack (HasCallStack)
 
@@ -32,7 +33,7 @@ import Clash.Core.HasType
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Term
 import Clash.Core.TyCon (TyConMap)
-import Clash.Core.Type (isPolyFunTy)
+import Clash.Core.Type (isPolyFunCoreTy, splitFunForallTy)
 import Clash.Core.Util
 import Clash.Core.Var (Id, isLocalId)
 import Clash.Core.VarEnv (VarEnv, lookupVarEnv)
@@ -45,17 +46,18 @@ import Clash.Util (makeCachedU)
 isWorkFreeBinder
   :: (HasCallStack, MonadState s m)
   => Lens' s (VarEnv Bool)
+  -> TyConMap
   -> BindingMap
   -> Id
   -> m Bool
-isWorkFreeBinder cache bndrs bndr =
+isWorkFreeBinder cache tcm bndrs bndr =
   makeCachedU bndr cache $
     case lookupVarEnv bndr bndrs of
       Nothing -> error ("isWorkFreeBinder: couldn't find binder: " ++ showPpr bndr)
       Just (bindingTerm -> t) ->
         if bndr `globalIdOccursIn` t
         then pure False
-        else isWorkFree cache bndrs t
+        else isWorkFree cache tcm bndrs t
 
 {-# INLINABLE isWorkFree #-}
 -- | Determine whether a term does any work, i.e. adds to the size of the
@@ -66,10 +68,11 @@ isWorkFree
   :: forall s m
    . (HasCallStack, MonadState s m)
   => Lens' s (VarEnv Bool)
+  -> TyConMap
   -> BindingMap
   -> Term
   -> m Bool
-isWorkFree cache bndrs = go True
+isWorkFree cache tcm bndrs = go True
  where
   -- If we are in the outermost level of a term (i.e. not checking a subterm)
   -- then a term is work free if it simply refers to a local variable. This
@@ -90,12 +93,14 @@ isWorkFree cache bndrs = go True
         -- isWorkFree with all the local FVs of the term being checked. PE
         -- would need to be changed to know the FVs of global binders first.
         --
-        | isPolyFunTy (coreTypeOf i) ->
-            pure (isLocalId i && isOutermost && null args)
+        | isLocalId i, isOutermost, null args ->
+            pure True
+        | isPolyFunCoreTy tcm (coreTypeOf i) ->
+            pure False
         | isLocalId i ->
             pure True
         | otherwise ->
-            andM [isWorkFreeBinder cache bndrs i, allM goArg args]
+            andM [isWorkFreeBinder cache tcm bndrs i, allM goArg args]
 
       Data _ -> allM goArg args
       Literal _ -> pure True
@@ -106,21 +111,26 @@ isWorkFree cache bndrs = go True
           WorkConstant -> pure True
           WorkNever -> allM goArg args
           WorkIdentity _ _ -> allM goArg args
-          WorkVariable -> pure (all isConstantArg args)
+          -- A subterm that still needs arguments might get them from the term
+          -- around it. For example, @foldr xor## low v@ applies @xor##@.
+          WorkVariable ->
+            pure (all isConstantArg args && (isOutermost || isSaturated pr args))
           WorkAlways -> pure False
 
       Lam _ e -> andM [go False e, allM goArg args]
       TyLam _ e -> andM [go False e, allM goArg args]
       Let (NonRec _ x) e -> andM [go False e, go False x, allM goArg args]
       Let (Rec bs) e -> andM [go False e, allM (go False . snd) bs, allM goArg args]
-      Case s _ [(_, a)] -> andM [go False s, go False a, allM goArg args]
-      Case e _ _ -> andM [go False e, allM goArg args]
+      Case s _ alts -> andM [go False s, allM (go False . snd) alts, allM goArg args]
       Cast e _ _ -> andM [go False e, allM goArg args]
 
       -- (Ty)App's and  Ticks are removed by collectArgs
       Tick _ _ -> error "isWorkFree: unexpected Tick"
       App {}   -> error "isWorkFree: unexpected App"
       TyApp {} -> error "isWorkFree: unexpected TyApp"
+
+  isSaturated pr args =
+    length (lefts args) >= length (rights (fst (splitFunForallTy (primType pr))))
 
   goArg e = eitherM (go False) (pure . const True) (pure e)
   isConstantArg = either isConstant (const True)
@@ -203,7 +213,8 @@ isWorkFreeIsh tcm e =
           WorkVariable -> all isConstantArg args
           _            -> all isWorkFreeIshArg args
 
-        (Lam _ _, _)       -> isClosed e
+        -- An applied lambda might do work, it needs to be reduced first
+        (Lam _ _, [])      -> isClosed e
         (Literal _,_)      -> True
         _                  -> False
  where

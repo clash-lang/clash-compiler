@@ -122,6 +122,7 @@ import GHC.Core.Type
   (tyConAppFunTy_maybe, mkFamilyTyConApp, splitAppTy_maybe, anyFreeVarsOfType)
 import GHC.Core.Type (mkTvSubstPrs, substTy, coreView)
 import GHC.Core.TyCo.Rep (Coercion (..), TyLit (..), Type (..), scaledThing, mkTyVarTy)
+import GHC.Core.Utils (stripTicksTopE)
 import GHC.Types.Unique (Uniquable (..), Unique, getKey, hasKey)
 import GHC.Types.Var
   (Id, TyVar, Var, VarBndr (..), idDetails, isTyVar, varName, varType,
@@ -131,7 +132,7 @@ import GHC.Types.Var.Set (isEmptyVarSet)
 
 -- Local imports
 import           Clash.Annotations.Primitive (extractPrim)
-import           Clash.Annotations.SynthesisAttributes (Annotate, Attr(..))
+import           Clash.Annotations.SynthesisAttributes (Annotate, Attr(..), annotateReg)
 import qualified Clash.Core.DataCon          as C
 import qualified Clash.Core.Literal          as C
 import qualified Clash.Core.Name             as C
@@ -144,10 +145,15 @@ import qualified Clash.Core.Var              as C
 import qualified Clash.Data.UniqMap          as C
 import           Clash.Driver.Types          (ClashOpts, HasClashOpts(..))
 import           Clash.Driver.Warning        (CanWarn(..), PendingWarning)
+import qualified Clash.Magic
 import           Clash.Normalize.Primitives  as C
 import           Clash.Primitives.Types      hiding (name)
+import qualified Clash.Signal.Bundle
+import qualified Clash.Signal.Internal
+import qualified Clash.Sized.Internal.BitVector
 import           Clash.Unique                (fromGhcUnique)
 import           Clash.Util
+import qualified Clash.XException
 import           Clash.GHC.Util
 
 instance Hashable Name where
@@ -505,19 +511,19 @@ coreToTerm primMap unlocs = term
       = term' e
       where
         -- Remove most Signal transformers
-        go "Clash.Signal.Internal.mapSignal#"  args
+        go $(namePat 'Clash.Signal.Internal.mapSignal#)  args
           | length args == 5
           = term (App (args!!3) (args!!4))
-        go "Clash.Signal.Internal.signal#"     args
+        go $(namePat 'Clash.Signal.Internal.signal#)     args
           | length args == 3
           = term (args!!2)
-        go "Clash.Signal.Internal.appSignal#"  args
+        go $(namePat 'Clash.Signal.Internal.appSignal#)  args
           | length args == 5
           = term (App (args!!3) (args!!4))
-        go "Clash.Signal.Internal.joinSignal#" args
+        go $(namePat 'Clash.Signal.Internal.joinSignal#) args
           | length args == 3
           = term (args!!2)
-        go "Clash.Signal.Bundle.vecBundle#"    args
+        go $(namePat 'Clash.Signal.Bundle.vecBundle#)    args
           | length args == 4
           = term (args!!3)
         --- Remove `$`
@@ -537,42 +543,55 @@ coreToTerm primMap unlocs = term
         go nm args
           | nm == showt 'GHC.Stack.withFrozenCallStack, length args == 3
           = term (App (args!!2) (args!!1))
-        go "Clash.Sized.BitVector.Internal.checkUnpackUndef" args
+        go $(namePat 'Clash.Sized.Internal.BitVector.checkUnpackUndef) args
           | [_nTy,_aTy,_kn,_typ,f] <- args
           = term f
-        go "Clash.Magic.prefixName" args
+        go $(namePat 'Clash.Magic.prefixName) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.PrefixName <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.suffixName" args
+        go $(namePat 'Clash.Magic.suffixName) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SuffixName <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.suffixNameFromNat" args
+        go $(namePat 'Clash.Magic.suffixNameFromNat) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SuffixName <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.suffixNameP" args
+        go $(namePat 'Clash.Magic.suffixNameP) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SuffixNameP <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.suffixNameFromNatP" args
+        go $(namePat 'Clash.Magic.suffixNameFromNatP) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SuffixNameP <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.setName" args
+        go $(namePat 'Clash.Magic.setName) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SetName <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.deDup" args
+        go $(namePat 'Clash.Magic.deDup) args
           | [_aTy,f] <- args
           = C.Tick C.DeDup <$> term f
-        go "Clash.Magic.noDeDup" args
+        go $(namePat 'Clash.Magic.noDeDup) args
           | [_aTy,f] <- args
           = C.Tick C.NoDeDup <$> term f
-        go "Clash.Magic.clashSimulation" _
+        go $(namePat 'Clash.Magic.clashSimulation) _
           = C.Data <$> coreToDataCon falseDataCon
-        go "Clash.XException.xToErrorCtx" args
+        go $(namePat 'Clash.XException.xToErrorCtx) args
           -- xToErrorCtx :: forall a. String -> a -> a
           | [_ty, _msg, x] <- args
           = term x
-        go "Clash.Annotations.SynthesisAttributes.annotateReg" args
+        go $(namePat 'Clash.Annotations.SynthesisAttributes.annotateReg) args
           | [ Type nTy, _domTy, _aTy, attrs, x] <- args
           = C.Tick <$> (C.Attributes <$> coreToType nTy <*> term attrs) <*> term x
+        go $(namePat 'Clash.Sized.Internal.BitVector.xToBV) args
+          -- GHC turns @pack# (f x)@ into @case f x of {}@ if @f@ never returns. We
+          -- don't know whether @f@ throws an XException, but can assume it does: for
+          -- any other exception Haskell has no result, so any HDL will do.
+          --
+          -- XXX: This is really an issue in 'ghcPrimUnwind'. It makes a primitive
+          --      undefined if one of its arguments is, which loses the defined
+          --      bits of the other arguments.
+          | [_nTy, _kn, stripTicksTopE (const True) -> Case _ _ ty []] <- args
+          , App xToBV _ <- e
+          = do
+            ty' <- coreToType ty
+            C.App <$> term xToBV <*> pure (C.TyApp (C.Prim C.undefinedX) ty')
         go nm args
           | Just n <- parseBundle "bundle" nm
             -- length args = domain tyvar + signal arg + number of type vars

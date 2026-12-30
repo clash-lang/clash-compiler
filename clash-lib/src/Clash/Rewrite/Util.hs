@@ -52,13 +52,14 @@ import           Data.Binary                 (encode)
 import qualified Data.ByteString             as BS
 import qualified Data.ByteString.Lazy        as BL
 
+import           GHC.Exts                    (Any)
 import           GHC.Types.Basic             (InlineSpec (..))
 
 import           Clash.Core.DataCon          (DataCon (..))
 import           Clash.Core.Evaluator.Types  (PureHeap, whnf')
 import           Clash.Core.FreeVars
   (freeLocalVars, termFreeVars', freeLocalIds, globalIdOccursIn)
-import           Clash.Core.HasFreeVars      (elemFreeVars, notElemFreeVars)
+import           Clash.Core.HasFreeVars      (disjointFreeVars, elemFreeVars, notElemFreeVars)
 import           Clash.Core.HasType
 import           Clash.Core.Name
 import           Clash.Core.Pretty           (showPpr)
@@ -73,7 +74,8 @@ import           Clash.Core.VarEnv
   (InScopeSet, extendInScopeSet, extendInScopeSetList, mkInScopeSet, notElemInScopeSet,
    uniqAway, uniqAway', mapVarEnv, unitVarSet, emptyVarEnv,
    mkVarEnv, eltsVarSet, elemVarEnv, lookupVarEnv, extendVarEnv, elemVarSet,
-   differenceVarEnv)
+   VarSet, delVarEnvList, differenceVarEnv, emptyVarSet, extendVarEnvList, extendVarSet,
+   mkVarSet, notElemVarSet, nullVarEnv)
 import           Clash.Data.UniqMap (UniqMap)
 import qualified Clash.Data.UniqMap as UniqMap
 import           Clash.Debug
@@ -467,22 +469,39 @@ inlineBinders
   -> Bind Term
   -> Term
   -> RewriteMonad extra Term
-inlineBinders condition (TransformContext inScope0 _) expr (NonRec i x) res
+inlineBinders = inlineBindersWith (return . snd)
+
+-- | Like 'inlineBinders', but rewrites the bindings that have the property
+-- before it inlines them.
+inlineBindersWith
+  :: (LetBinding -> RewriteMonad extra Term)
+  -- ^ Rewrite for the bindings to inline
+  -> (Term -> LetBinding -> RewriteMonad extra Bool)
+  -- ^ Property test
+  -> TransformContext
+  -> Term
+  -- ^ The let-expression
+  -> Bind Term
+  -> Term
+  -> RewriteMonad extra Term
+inlineBindersWith rewrite condition (TransformContext inScope0 _) expr (NonRec i x) res
   -- Substitution would be a no-op for a binder that does not occur in the
   -- body, so the (potentially expensive) property test can be skipped.
   | notElemFreeVars i res = changed res
   | otherwise = do
       inline <- condition expr (i, x)
 
-      if inline then
+      if inline then do
+        x1 <- rewrite (i, x)
         let inScope1 = extendInScopeSet inScope0 i
-            subst = extendIdSubst (mkSubst inScope1) i x
-         in changed (substTm "inlineBinders" subst res)
+            subst = extendIdSubst (mkSubst inScope1) i x1
+        changed (substTm "inlineBinders" subst res)
       else
         return expr
 
-inlineBinders condition (TransformContext inScope0 _) expr (Rec xes) res = do
-  (toInline,toKeep) <- partitionM (condition expr) xes
+inlineBindersWith rewrite condition (TransformContext inScope0 _) expr (Rec xes) res = do
+  (toInline0,toKeep) <- partitionM (condition expr) xes
+  toInline <- traverse (\b@(i, _) -> (,) i <$> rewrite b) toInline0
   case toInline of
     [] -> return expr
     _  -> do
@@ -719,10 +738,11 @@ liftBinding (var@Id {varName = idName} ,e) = do
       newBody = mkTyLams (mkLams e' boundFVs) boundFTVs
 
   -- Check if an alpha-equivalent global binder already exists
-  aeqExisting <- (UniqMap.elems . UniqMap.filter ((`aeqTerm` newBody) . bindingTerm)) <$> Lens.use bindings
+  aeqExisting <- findAlphaEquivalentBinder newBody
   case aeqExisting of
     -- If it doesn't, create a new binder
-    [] -> do -- Add the created function to the list of global bindings
+    Nothing -> do
+             -- Add the created function to the list of global bindings
              let r = newBodyId `globalIdOccursIn` newBody
              bindings %= UniqMap.insert newBodyNm
                                     -- We mark this function as internal so that
@@ -737,14 +757,29 @@ liftBinding (var@Id {varName = idName} ,e) = do
              -- Return the new binder
              return (var, newExpr)
     -- If it does, use the existing binder
-    (b:_) ->
+    Just b ->
       let newExpr' = mkTmApps
-                      (mkTyApps (Var $ bindingId b)
+                      (mkTyApps (Var b)
                                 (map VarTy boundFTVs))
                       (map Var boundFVs)
       in  return (var, newExpr')
 
 liftBinding _ = error $ $(curLoc) ++ "liftBinding: invalid core, expr bound to tyvar"
+
+-- | Find an existing global binder that is alpha-equivalent to a new function.
+--
+-- Skips top entities. Their HDL is generated separately, and the dependencies
+-- in the manifest are determined before normalization, so normalization can't
+-- add references to them.
+findAlphaEquivalentBinder ::
+  -- | Definition of the new function
+  Term ->
+  RewriteMonad extra (Maybe Id)
+findAlphaEquivalentBinder body = do
+  topEnts <- Lens.view topEntities
+  let matches b =
+        bindingTerm b `aeqTerm` body && bindingId b `notElemVarSet` topEnts
+  fmap bindingId . List.find matches . UniqMap.elems <$> Lens.use bindings
 
 -- | Make a global function for a name-term tuple
 mkFunction
@@ -861,19 +896,50 @@ whnfRW isSubj ctx@(TransformContext is0 hist) e rw = do
   let (ids1,ids2) = splitSupply ids
   uniqSupply Lens..= ids2
   gh <- Lens.use globalHeap
-  let lh = localBinders mempty hist
+  let lh = visibleLetBindings hist
 
   case whnf' eval bndrs lh tcm gh ids1 is0 isSubj e of
     (!gh1,ph,v) -> do
       globalHeap Lens..= gh1
       bindPureHeap tcm (ph `differenceVarEnv` lh) rw ctx v
- where
-  localBinders acc [] = acc
-  localBinders !acc (h:hs) = case h of
-    LetBody ls -> localBinders (acc <> mkVarEnv ls) hs
-    _ -> localBinders acc hs
-
 {-# SCC whnfRW #-}
+
+-- | Evaluate an applied primitive. The result is unchanged if the evaluator gets
+-- stuck on that same primitive.
+evalPrim :: Rewrite extra
+evalPrim ctx e
+  | (Prim p0, _) <- collectArgs e
+  = whnfRW False ctx e $ \_ctx1 e1 -> case collectArgs e1 of
+      (Prim p1, _) | primName p0 == primName p1 -> return e
+      _ -> changed e1
+  | otherwise = return e
+
+-- | The let-bindings in a context that mean the same at the position the context
+-- describes. A binding is left out if a binder further inwards shadows it, or
+-- shadows one of its free variables.
+visibleLetBindings :: Context -> PureHeap
+visibleLetBindings = fst . List.foldr enter (emptyVarEnv, emptyVarSet)
+ where
+  -- Called from the outermost to the innermost part of the context, with the
+  -- visible let-bindings and all variables that are bound so far.
+  enter :: CoreContext -> (PureHeap, VarSet) -> (PureHeap, VarSet)
+  enter ctx (heap, bound) = case ctx of
+    LamBody i       -> bind [coerce i] []
+    TyLamBody tv    -> bind [coerce tv] []
+    CaseAlt pat     -> bind (patVars pat) []
+    LetBinding _ is -> bind (coerce is) []
+    LetBody bs      -> bind (map (coerce . fst) bs) bs
+    _               -> (heap, bound)
+   where
+    bind :: [Var Any] -> [LetBinding] -> (PureHeap, VarSet)
+    bind vs bs = (extendVarEnvList (hide vs) bs, List.foldl' extendVarSet bound vs)
+
+    hide vs
+      | nullVarEnv heap = heap
+      | shadowed@(_:_) <- filter (`elemVarSet` bound) vs
+      = UniqMap.filter (disjointFreeVars (mkVarSet shadowed))
+                       (delVarEnvList heap shadowed)
+      | otherwise = heap
 
 -- | Binds variables on the PureHeap over the result of the rewrite
 --
@@ -931,7 +997,7 @@ bindPureHeap tcm heap rw ctx0@(TransformContext is0 hist) e = do
         ty = inferCoreTypeOf tcm term
         nm = mkLocalId ty (mkUnsafeSystemName "x" uniq) -- See [Note: Name re-creation]
 
-    inlineTest bs _ (_, stripTicks -> e_) = isWorkFree workFreeBinders bs e_
+    inlineTest bs _ (_, stripTicks -> e_) = isWorkFree workFreeBinders tcm bs e_
 
 -- | Remove unused binders in given let-binding. Returns /Nothing/ if no unused
 -- binders were found.

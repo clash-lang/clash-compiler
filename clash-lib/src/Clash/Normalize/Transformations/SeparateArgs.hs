@@ -8,6 +8,7 @@
   The separating arguments transformation
 -}
 
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskellQuotes #-}
 
@@ -15,29 +16,39 @@ module Clash.Normalize.Transformations.SeparateArgs
   ( separateArguments
   , separateArgumentsLambdaWorker
   , separateArgumentsSpineWorker
+  , inlineSplitProduct
+  , inlineSplitProductWorker
   ) where
 
 import qualified Control.Lens as Lens
+import Control.Monad.Extra (andM)
 import Control.Monad.Writer (listen)
+import qualified Data.Either as Either
 import qualified Data.List as List
 import qualified Data.Monoid as Monoid
 import GHC.Stack (HasCallStack)
 
+import Clash.Core.HasFreeVars (notElemFreeVars)
 import Clash.Core.HasType
 import Clash.Core.Name (Name(..))
 import Clash.Core.Subst (extendIdSubst, mkSubst, substTm)
-import Clash.Core.Term (Term(..), collectArgsTicks, mkApps, mkLams, mkTicks)
-import Clash.Core.Type (Type, mkPolyFunTy, splitFunForallTy)
+import Clash.Core.Term
+  ( Bind, LetBinding, Term(..), collectArgs, collectArgsTicks, mkApps, mkLams
+  , mkTicks, stripTicks)
+import Clash.Core.Type
+  (Type, coreView, mkPolyFunTy, splitCoreFunForallTy, tyView)
 import Clash.Core.TyCon (TyConMap)
-import Clash.Core.Util (Projections (..), shouldSplit)
+import Clash.Core.Util (Projections (..), shouldSplit, shouldSplitTy)
 import Clash.Core.Var (Id, TyVar, Var (..), isGlobalId, mkLocalId)
 import Clash.Core.VarEnv (extendInScopeSet, uniqAway)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Rewrite.StrategyDSL
-  ( Transformation, onAppNode, onLam, onTickNode, onTyAppNode, onVarNode
+  ( Transformation, onAppNode, onLam, onLet, onTickNode, onTyAppNode, onVarNode
   , toTransformation)
-import Clash.Rewrite.Types (TransformContext(..), tcCache)
-import Clash.Rewrite.Util (changed, mkDerivedName)
+import Clash.Rewrite.Types
+  (TransformContext(..), bindings, tcCache, workFreeBinders)
+import Clash.Rewrite.Util (changed, inlineBinders, mkDerivedName)
+import Clash.Rewrite.WorkFree (isWorkFree)
 
 -- | Split apart (global) function arguments that contain types that we
 -- want to separate off, e.g. Clocks. Works on both the definition side (i.e. the
@@ -73,15 +84,21 @@ separateArgumentsLambdaWorker ctx node b eb = do
 separateArgumentsSpineWorker :: HasCallStack => NormRewrite
 separateArgumentsSpineWorker (TransformContext is0 _) e@(collectArgsTicks -> (Var g, args, ticks))
   | isGlobalId g = do
+  tcm <- Lens.view tcCache
   -- We ensure that both the type of the global variable reference is updated
   -- to take into account the changed arguments, and that we apply the global
   -- function with the split apart arguments.
-  let (argTys0,resTy) = splitFunForallTy (coreTypeOf g)
+  --
+  -- Some arguments can be behind a newtype in the type of the function, so we
+  -- need to look through newtypes to get the types of all arguments.
+  let (argTys0,resTy) = splitCoreFunForallTy tcm (coreTypeOf g)
   (concat -> args1, Monoid.getAny -> hasChanged)
     <- listen (mapM (uncurry splitArg) (zip argTys0 args))
   if hasChanged then
     let (argTys1,args2) = unzip args1
-        gTy = mkPolyFunTy resTy argTys1
+        -- 'g' can be partially applied, for example as an argument of 'map'
+        missingArgTys = drop (length args) argTys0
+        gTy = mkPolyFunTy resTy (argTys1 ++ missingArgTys)
     in  return (mkApps (mkTicks (Var g {varType = gTy}) ticks) args2)
   else
     return e
@@ -139,3 +156,39 @@ separateLambda tcm ctx@(TransformContext is0 _) b eb0 =
     in
       (isN1, x')
 {-# SCC separateLambda #-}
+
+-- | Inline let-bound products that 'separateArguments' would split. The case
+-- expressions that project the parts out of such a product then become case
+-- expressions of a known constructor, e.g. in:
+--
+-- > let y = (r, b) in case y of (r1, _) -> writeReg r1 v
+inlineSplitProduct :: Transformation
+inlineSplitProduct =
+  toTransformation "inlineSplitProduct" (onLet 'inlineSplitProductWorker)
+
+-- | The 'Let' handler of 'inlineSplitProduct'.
+inlineSplitProductWorker
+  :: HasCallStack
+  => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
+inlineSplitProductWorker = inlineBinders test
+ where
+  test :: Term -> LetBinding -> NormalizeSession Bool
+  test node (i, e)
+    | (Data {}, args) <- collectArgs e
+    -- The body has to remain a variable
+    , not (isBodyOf i node)
+    , i `notElemFreeVars` e
+    = do
+      tcm <- Lens.view tcCache
+      let
+        argTys = map (inferCoreTypeOf tcm) (Either.lefts args)
+        isSplitProduct = any (shouldSplitTy tcm . tyView . coreView tcm) argTys
+      bndrs <- Lens.use bindings
+      -- The product is inlined at every use, so it shouldn't do any work
+      andM [pure isSplitProduct, isWorkFree workFreeBinders tcm bndrs e]
+  test _ _ = pure False
+
+  isBodyOf i = \case
+    Let _ body | Var j <- stripTicks body -> i == j
+    _ -> False
+{-# SCC inlineSplitProductWorker #-}

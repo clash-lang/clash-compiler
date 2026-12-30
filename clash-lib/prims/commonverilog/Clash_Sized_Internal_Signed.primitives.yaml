@@ -125,22 +125,22 @@
     kind: Declaration
     type: 'plus# :: Signed
       m -> Signed n -> Signed (1 + Max m n)'
-    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[0]],~SIZE[~TYP[1]]]~THEN~ARG[0]
-      + ~ARG[1]~ELSE~IF~SIZE[~TYP[0]]~THEN~ARG[0]~ELSE~ARG[1]~FI~FI;
+    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[0]],~SIZE[~TYP[1]]]~THEN~VAR[a][0]
+      + ~VAR[b][1]~ELSE~IF~SIZE[~TYP[0]]~THEN~VAR[a][0]~ELSE~VAR[b][1]~FI~FI;
 - BlackBox:
     name: Clash.Sized.Internal.Signed.minus#
     kind: Declaration
     type: 'minus# :: Signed
       m -> Signed n -> Signed (1 + Max m n)'
-    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[0]],~SIZE[~TYP[1]]]~THEN ~ARG[0]
-      - ~ARG[1]~ELSE~IF~SIZE[~TYP[0]]~THEN ~ARG[0]~ELSE - ~ARG[1] ~FI~FI;
+    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[0]],~SIZE[~TYP[1]]]~THEN ~VAR[a][0]
+      - ~VAR[b][1]~ELSE~IF~SIZE[~TYP[0]]~THEN ~VAR[a][0]~ELSE - ~VAR[b][1] ~FI~FI;
 - BlackBox:
     name: Clash.Sized.Internal.Signed.times#
     kind: Declaration
     type: 'times# :: Signed
       m -> Signed n -> Signed (m + n)'
-    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[0]],~SIZE[~TYP[1]]]~THEN~ARG[0]
-      * ~ARG[1]~ELSE~SIZE[~TYPO]'d0~FI;
+    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[0]],~SIZE[~TYP[1]]]~THEN~VAR[a][0]
+      * ~VAR[b][1]~ELSE~SIZE[~TYPO]'d0~FI;
 - BlackBox:
     name: Clash.Sized.Internal.Signed.rem#
     kind: Expression
@@ -195,7 +195,7 @@
     kind: Expression
     type: 'resize# :: (KnownNat
       n, KnownNat m) => Signed n -> Signed m'
-    template: ~IF~SIZE[~TYP[2]]~THEN~IF~CMPLE[~SIZE[~TYPO]][~SIZE[~TYP[2]]]~THEN$signed({~VAR[s][2][~LIT[0]-1],~VAR[s][2][0+:(~SIZE[~TYPO]-1)]})~ELSE$signed({{(~SIZE[~TYPO]-~SIZE[~TYP[2]])
+    template: ~IF~SIZE[~TYP[2]]~THEN~IF~CMPLE[~SIZE[~TYPO]][~SIZE[~TYP[2]]]~THEN$signed(~IF~STRCMP[1][1]~THEN~VAR[s][2][~LIT[0]-1]~ELSE{~VAR[s][2][~LIT[0]-1],~VAR[s][2][0+:(~LIT[1]-1)]}~FI)~ELSE$signed({{(~SIZE[~TYPO]-~SIZE[~TYP[2]])
       {~VAR[s][2][~LIT[0]-1]}},~VAR[s][2]})~FI~ELSE~SIZE[~TYPO]'sd0~FI
     workInfo: Never
 - BlackBox:

@@ -154,7 +154,7 @@
     kind: Expression
     type: 'fromEnum# :: KnownNat
       n => BitVector n -> Int'
-    template: ~IF~SIZE[~TYP[1]]~THEN~IF~CMPLE[~SIZE[~TYPO]][~SIZE[~TYP[1]]]~THEN$unsigned(~VAR[bv][1][0+:~SIZE[~TYPO]])~ELSE$unsigned({{(~SIZE[~TYPO]-~SIZE[~TYP[1]])
+    template: ~IF~SIZE[~TYP[1]]~THEN~IF~CMPLE[~SIZE[~TYPO]][~SIZE[~TYP[1]]]~THEN$signed(~VAR[bv][1][0+:~SIZE[~TYPO]])~ELSE$signed({{(~SIZE[~TYPO]-~SIZE[~TYP[1]])
       {1'b0}},~VAR[bv][1]})~FI~ELSE~SIZE[~TYPO]'sd0~FI
     workInfo: Never
 - BlackBox:
@@ -268,22 +268,22 @@
     kind: Declaration
     type: 'plus# :: (KnownNat
       m, KnownNat n) => BitVector m -> BitVector n -> BitVector (Max m n + 1)'
-    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[2]],~SIZE[~TYP[3]]]~THEN~ARG[2]
-      + ~ARG[3]~ELSE~IF~SIZE[~TYP[2]]~THEN~ARG[2]~ELSE~ARG[3]~FI~FI;
+    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[2]],~SIZE[~TYP[3]]]~THEN~VAR[a][2]
+      + ~VAR[b][3]~ELSE~IF~SIZE[~TYP[2]]~THEN~VAR[a][2]~ELSE~VAR[b][3]~FI~FI;
 - BlackBox:
     name: Clash.Sized.Internal.BitVector.minus#
     kind: Declaration
     type: 'minus# :: (KnownNat
       m, KnownNat n) => BitVector m -> BitVector n -> BitVector (Max m n + 1)'
-    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[2]],~SIZE[~TYP[3]]]~THEN~ARG[2]
-      - ~ARG[3]~ELSE~IF~SIZE[~TYP[2]]~THEN~ARG[2]~ELSE-~ARG[3]~FI~FI;
+    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[2]],~SIZE[~TYP[3]]]~THEN~VAR[a][2]
+      - ~VAR[b][3]~ELSE~IF~SIZE[~TYP[2]]~THEN~VAR[a][2]~ELSE-~VAR[b][3]~FI~FI;
 - BlackBox:
     name: Clash.Sized.Internal.BitVector.times#
     kind: Declaration
     type: 'times# :: (KnownNat
       m, KnownNat n) => BitVector m -> BitVector n -> BitVector (m + n)'
-    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[2]],~SIZE[~TYP[3]]]~THEN~ARG[2]
-      * ~ARG[3]~ELSE~SIZE[~TYPO]'d0~FI;
+    template: assign ~RESULT = ~IF~AND[~SIZE[~TYP[2]],~SIZE[~TYP[3]]]~THEN~VAR[a][2]
+      * ~VAR[b][3]~ELSE~SIZE[~TYPO]'d0~FI;
 - BlackBox:
     name: Clash.Sized.Internal.BitVector.quot#
     kind: Expression

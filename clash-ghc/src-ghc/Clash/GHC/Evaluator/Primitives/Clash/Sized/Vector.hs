@@ -198,6 +198,12 @@ primitives =
         , DC _ vArgs <- xs
         -> case n' of
              0 -> reduce (mkVecNil nilCon aTy)
+             -- Fewer than @s@ elements can follow the last one, so don't split
+             -- the vector again.
+             1 | f' == 0
+               -> reduce $
+                  mkVecCons consCon aTy 1 (Either.lefts vArgs !! 1)
+                    (mkVecNil nilCon aTy)
              _ -> case f' of
               0 -> let splitAtCall =
                         mkApps (splitAtPrim snatTcNm vecTcNm)

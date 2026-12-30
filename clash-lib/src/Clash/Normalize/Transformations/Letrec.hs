@@ -41,8 +41,8 @@ import qualified Data.List as List
 import qualified Data.List.Extra as List
 import Data.Maybe (fromMaybe)
 import qualified Data.Monoid as Monoid (Any(..))
-import qualified Data.Text as Text
 import qualified Data.Text.Extra as Text
+import GHC.Classes (IP)
 import GHC.Stack (HasCallStack)
 
 import Clash.Annotations.BitRepresentation.Deriving (dontApplyInHDL)
@@ -267,10 +267,11 @@ flattenLetWorker (TransformContext is0 _) (Let (bindView -> (binds, mkBind)) bod
                    emptyVarEnv (`unitVarEnv` (1 :: Int))
                    body
   (is2,binds1) <- second concat <$> List.mapAccumLM go is1 binds
+  tcm <- Lens.view tcCache
   bndrs <- Lens.use bindings
   e1WorkFree <-
     case binds1 of
-      [(_,e1)] -> isWorkFree workFreeBinders bndrs e1
+      [(_,e1)] -> isWorkFree workFreeBinders tcm bndrs e1
       _ -> pure (error "flattenLet: unreachable")
   case binds1 of
     -- inline binders into the body when there's only a single binder, and only
@@ -308,10 +309,11 @@ flattenLetWorker (TransformContext is0 _) (Let (bindView -> (binds, mkBind)) bod
                        emptyVarEnv (`unitVarEnv` (1 :: Int))
                        body2
           (srcTicks,nmTicks) = partitionTicks ticks
+      tcm <- Lens.view tcCache
       bndrs <- Lens.use bindings
       e2WorkFree <-
         case binds2 of
-          [(_,e2)] -> isWorkFree workFreeBinders bndrs e2
+          [(_,e2)] -> isWorkFree workFreeBinders tcm bndrs e2
           _ -> pure (error "flattenLet: unreachable")
       -- Distribute the name ticks of the let-expression over all the bindings
       (isN1,) . map (second (`mkTicks` nmTicks)) <$> case binds2 of
@@ -390,18 +392,11 @@ recToLetRec (TransformContext is0 []) e = do
 
     eqArg _ v1 v2@Var{}
       = v1 == v2
-    eqArg tcm v1 v2@(collectArgs -> (Data _, args'))
+    eqArg tcm v1 v2@(collectArgs -> (Data _, _))
       | let t1 = normalizeType tcm (inferCoreTypeOf tcm v1)
       , let t2 = normalizeType tcm (inferCoreTypeOf tcm v2)
       , t1 == t2
-      = if isClassConstraint t1 then
-          -- Class constraints are equal if their types are equal, so we can
-          -- take a shortcut here.
-          True
-        else
-          -- Check whether all arguments to the data constructor are projections
-          --
-          and (zipWith (eqDat tcm v1) (map pure [0..]) (Either.lefts args'))
+      = eqDat tcm v1 [] v2
     eqArg _ _ _
       = False
 
@@ -409,7 +404,8 @@ recToLetRec (TransformContext is0 []) e = do
     -- Currently it can only assert equality when /e/:
     --
     --   * is syntactically equal to /v/; or
-    --   * is constructed out of projections of /v/; or
+    --   * is constructed out of projections of /v/, by the constructor they
+    --     are projected from; or
     --   * is constructed out of type-equal class dictionaries
     --
     -- or a mix of these.
@@ -427,9 +423,9 @@ recToLetRec (TransformContext is0 []) e = do
     --     always be the same, it might replace the (semantically equal to 'x')
     --     construction of `y` with `(fst x, fst x)`.
     --
-    eqDat :: TyConMap -> Term -> [Int] -> Term -> Bool
-    eqDat tcm v fTrace (collectArgs -> (Data _, args)) =
-      and (zipWith (eqDat tcm v) (map (:fTrace) [0..]) (Either.lefts args))
+    eqDat :: TyConMap -> Term -> [(DataCon, Int)] -> Term -> Bool
+    eqDat tcm v fTrace (collectArgs -> (Data dc, args)) =
+      and (zipWith (eqDat tcm v) (map ((:fTrace) . (dc,)) [0..]) (Either.lefts args))
     eqDat tcm v1 fTrace v2 =
       case stripProjection (reverse fTrace) v1 v2 of
         Just [] -> True
@@ -438,16 +434,21 @@ recToLetRec (TransformContext is0 []) e = do
         -- GHC routinely shares such dictionaries (e.g. the @KnownDomain@ inside
         -- a @HiddenClockResetEnable@) via CSE, projecting them from a different
         -- but type-equal field of the target than the one being reconstructed.
-        _ -> isClassTy tcm (inferCoreTypeOf tcm v2)
+        _ -> let ty2 = inferCoreTypeOf tcm v2
+              in isClassTy tcm ty2 && not (isImplicitParameter ty2)
 
-    stripProjection :: [Int] -> Term -> Term -> Maybe [Int]
-    stripProjection fTrace0 vTarget0 (Case v _ [(DataPat _ _ xs, r)]) = do
+    stripProjection
+      :: [(DataCon, Int)] -> Term -> Term -> Maybe [(DataCon, Int)]
+    stripProjection fTrace0 vTarget0 (Case v _ [(DataPat dc _ xs, r)]) = do
       -- Get projection made in subject of case:
       fTrace1 <- stripProjection fTrace0 vTarget0 v
 
       -- Extract projection of this case statement. Subsequent calls to
       -- 'stripProjection' will check if new target is actually used.
-      (n, fTrace2) <- List.uncons fTrace1
+      ((dcField, n), fTrace2) <- List.uncons fTrace1
+      -- The field must be one of the constructor that is rebuilt:
+      -- @B (case v of A x -> x)@ is not equal to @v@.
+      Monad.guard (dc == dcField)
       vTarget1 <- List.indexMaybe xs n
 
       stripProjection fTrace2 (Var vTarget1) r
@@ -461,19 +462,10 @@ recToLetRec (TransformContext is0 []) e = do
 recToLetRec _ e = return e
 {-# SCC recToLetRec #-}
 
-isClassConstraint :: Type -> Bool
-isClassConstraint (tyView -> TyConApp nm0 _) =
-  if -- Constraint tuple. The host module is 'GHC.Classes' on GHC <= 9.12 and
-     -- 'GHC.Internal.Classes' on GHC >= 9.14; both end in '.Classes.(%'.
-     | ".Classes.(%" `Text.isInfixOf` nm1 -> True
-     -- Constraint class:
-     | "C:" `Text.isInfixOf` nm2 -> True
-     | otherwise -> False
- where
-  nm1 = nameOcc nm0
-  nm2 = snd (Text.breakOnEnd "." nm1)
-
-isClassConstraint _ = False
+-- | Is the type that of the dictionary of an implicit parameter?
+isImplicitParameter :: Type -> Bool
+isImplicitParameter (tyView -> TyConApp nm _) = nameOcc nm == Text.showt ''IP
+isImplicitParameter _ = False
 
 -- | Simplified CSE, only works on let-bindings, does an inverse topological
 -- sort of the let-bindings and then works from top to bottom
@@ -531,16 +523,22 @@ topLetWorker (TransformContext is0 ctx) e
             argId <- mkTmBinderFor is0 tcm (mkUnsafeSystemName "result" 0) e
             changed (Let (NonRec argId e) (Var argId))
 
-topLetWorker (TransformContext is0 ctx) e@(Let (bindToList -> binds) body)
+topLetWorker (TransformContext is0 ctx) e@(Let bind0 body0)
   | all (\c -> isLambdaBodyCtx c || isTickCtx c) ctx
   = do
-    let localVar = isLocalVar body
-    untranslatable <- isUntranslatable False body
+    let localVar = isLocalVar body0
+    untranslatable <- isUntranslatable False body0
     if localVar || untranslatable
       then return e
       else do
         tcm <- Lens.view tcCache
-        let is2 = extendInScopeSetList is0 (fmap fst binds)
+        let (bind, body) = case bind0 of
+              -- The let-expression becomes recursive, so a binder that shadows
+              -- a variable would capture that variable in its right-hand side.
+              NonRec i _ | i `elemInScopeSet` is0 -> deshadowLetExpr is0 bind0 body0
+              _ -> (bind0, body0)
+            binds = bindToList bind
+            is2 = extendInScopeSetList is0 (fmap fst binds)
         argId <- mkTmBinderFor is2 tcm (mkUnsafeSystemName "result" 0) body
 
         -- TODO We would like this to be

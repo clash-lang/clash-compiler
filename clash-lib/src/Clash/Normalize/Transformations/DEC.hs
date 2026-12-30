@@ -27,6 +27,8 @@
 -}
 
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecursiveDo #-}
 {-# LANGUAGE ViewPatterns #-}
@@ -42,12 +44,17 @@ module Clash.Normalize.Transformations.DEC
 
 import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
+import Control.Monad.Extra (andM)
+import Control.Monad.State.Strict (State)
+import qualified Control.Monad.State.Strict as State
 import Data.Bifunctor (first, second)
 import Data.Bits ((.&.), complement)
 import Data.Coerce (coerce)
 import qualified Data.Either as Either
 import qualified Data.Foldable as Foldable
 import qualified Data.Graph as Graph
+import Data.HashSet (HashSet)
+import qualified Data.HashSet as HashSet
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.List as List
@@ -74,18 +81,20 @@ import Clash.Core.HasType
 import Clash.Core.Literal (Literal(..))
 import Clash.Core.Name (OccName, nameOcc)
 import Clash.Core.Pretty (showPpr)
+import Clash.Core.Subst (extendIdSubstList, mkSubst, substTm)
 import Clash.Core.Term
   ( Alt, LetBinding, Pat(..), PrimInfo(..), Term(..), TickInfo(..)
-  , Bind (..), bindView, collectArgs, collectArgsTicks, mkApps, mkTicks, patIds, stripTicks)
+  , Bind (..), bindToList, bindView, collectArgs, collectArgsTicks, mkApps, mkTicks, patIds, stripTicks)
 import Clash.Core.TyCon (TyConMap, TyConName, tyConDataCons)
 import Clash.Core.Type
   ( Type, TypeView (..), coreView, isPolyFunTy, mkTyConApp, splitFunForallTy
   , tyView)
-import Clash.Core.Util (mkInternalVar, mkSelectorCase, sccLetBindings)
-import Clash.Core.Var (Id, isGlobalId, isLocalId, varName)
+import Clash.Core.Util
+  (containsClockOrReset, mkInternalVar, mkSelectorCase, sccLetBindings)
+import Clash.Core.Var (Id, Var, isGlobalId, varName)
 import Clash.Core.VarEnv
   ( InScopeSet, elemInScopeSet, extendInScopeSet, extendInScopeSetList
-  , notElemInScopeSet, unionInScope)
+  , notElemInScopeSet, unionInScope, uniqAway)
 import qualified Clash.Data.UniqMap as UniqMap
 import qualified Clash.Normalize.Primitives as NP
 import Clash.Normalize.Transformations.Letrec (deadCode)
@@ -94,8 +103,9 @@ import Clash.Rewrite.Combinators (bottomupR)
 import Clash.Rewrite.StrategyDSL (Transformation, onCase, toTransformation)
 import Clash.Rewrite.StrategyDSL.TH (asRewriteQ)
 import Clash.Rewrite.Types
-import Clash.Rewrite.Util (changed, isFromInt, isUntranslatableType)
-import Clash.Rewrite.WorkFree (isConstant)
+import Clash.Rewrite.Util
+  (changed, isFromInt, isUntranslatable, isUntranslatableType)
+import Clash.Rewrite.WorkFree (isConstant, isWorkFree)
 import Clash.Util (MonadUnique, curLoc)
 import Clash.Util.Supply (splitSupply)
 
@@ -107,6 +117,7 @@ import qualified Clash.Sized.Internal.Unsigned
 import qualified GHC.Base
 import qualified GHC.Classes
 import qualified GHC.Num.Integer
+import qualified GHC.Num.Natural
 import qualified GHC.Prim
 
 -- | This transformation lifts applications of global binders out of
@@ -158,16 +169,38 @@ disjointExpressionConsolidation =
 disjointExpressionConsolidationWorker
   :: HasCallStack
   => TransformContext -> Term -> Term -> Type -> [Alt] -> NormalizeSession Term
-disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _ty _alts@(_:_:_) = do
+disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e scrut altsTy alts@(_:_:_) = do
     -- Collect all (the applications of) global binders (and certain primitives)
     -- that would be interesting to share out of the case-alternatives.
     (_,isCollected,collected) <- collectGlobals isCtx [] [] e
-    -- Filter those that are used at most once in every (nested) branch.
-    let disJoint = filter (isDisjoint . snd) collected
-    if null disJoint
+    tcm <- Lens.view tcCache
+    -- Lift those that are used at most once in every (nested) branch.
+    let disJoint = filter (canLift tcm) collected
+    bndrs <- Lens.use bindings
+    -- Every case-expression that selects an argument gets a copy of the subject.
+    -- If the argument is a function, that copy can end up in a place that is
+    -- built more than once, e.g. for every element of a `map`. So bind a subject
+    -- that does work first, after which DEC is applied again.
+    bindScrut <- andM
+      [ pure (not (null disJoint))
+      , not <$> isWorkFree workFreeBinders tcm bndrs scrut
+      , not <$> isUntranslatable False scrut ]
+    -- Recursive let-bindings get a copy for every lifted function that uses
+    -- them, so move them out of the alternatives first as well.
+    let (floated,e1) = floatRecursiveLets isCollected e
+    if | bindScrut -> do
+          let scrutTy = inferCoreTypeOf tcm scrut
+          scrutId <- mkInternalVar isCollected "case_scrut" scrutTy
+          changed (Let (NonRec scrutId scrut) (Case (Var scrutId) altsTy alts))
+       | not (null disJoint), not (null floated) ->
+          changed (Let (Rec floated) e1)
+       | otherwise ->
+          liftDisjoint tcm isCollected disJoint
+  where
+    liftDisjoint tcm isCollected disJoint =
+      if null disJoint
        then return e
        else do
-         tcm    <- Lens.view tcCache
          -- Create let-binders for all of the lifted expressions
          --
          -- NB: Because we will be substituting under binders we use the collected
@@ -208,13 +241,45 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
          -- clean-up unused let-binders. A lifted expression only refers to its
          -- own `_out` binder in such an unused let-binder.
          lb1 <- bottomupR $(asRewriteQ deadCode) ctx lb
-         changed lb1
-  where
+         -- The lifted expressions can depend on each other. For example, `f` and
+         -- `g` in `case b of {True -> f (g x); False -> g (f y)}`. Leave one
+         -- function of every such combinational loop in the alternatives.
+         --
+         -- TODO: This misses loops that also go through a recursive let-binding
+         -- around the case-expression, such as `f` and `t` in
+         -- `t = case b of {True -> (f x, y); False -> (y, f (fst t))}`.
+         case loopBreakers lb1 of
+           [] -> changed lb1
+           breakers -> liftDisjoint tcm isCollected
+             [d | (d,funOutId) <- zip disJoint funOutIds, funOutId `notElem` breakers]
+
+    loopBreakers = \case
+      Let (bindToList -> bs) _ ->
+        [i | Graph.CyclicSCC ((i,_):_) <- sccLetBindings bs]
+      _ -> []
+
+    -- Functions and types that are bound inside the case-expression itself cannot
+    -- be lifted out of it. Several alternatives can have calls of such a function,
+    -- if they are copies of the same expression.
+    canLift tcm (fun,tree) =
+      isDisjoint tree &&
+      all (`onlyMentions` isCtx)
+          (Left fun : concatMap (map Right . Either.rights . snd) tree) &&
+      not (selectsClockOrReset tcm (map snd (Foldable.toList tree)))
+
+    -- A multiplexer in a clock or an asynchronous reset can cause glitches, so
+    -- don't merge applications with different clocks or resets.
+    selectsClockOrReset tcm applications = or
+      [ containsClockOrReset tcm (inferCoreTypeOf tcm arg)
+      | args@(Left arg:_) <- map (map (first stripTicks)) (List.transpose applications)
+      , not (areShared tcm isCtx args)
+      ]
+
     -- Make the let-binder for the lifted expressions
     mkFunOut tcm isN (fun,cs) = do
-      let args = Maybe.fromMaybe
-                   (error ($curLoc ++ "mkFunOut: no disjoint groups"))
-                   (Maybe.listToMaybe (Foldable.toList cs))
+      let (_ticks,args) = Maybe.fromMaybe
+                            (error ($curLoc ++ "mkFunOut: no disjoint groups"))
+                            (Maybe.listToMaybe (Foldable.toList cs))
           ty  = inferCoreTypeOf tcm (mkApps fun args)
           nm  = decFunName fun
           nm1 = nm `Text.append` "_out"
@@ -229,6 +294,55 @@ disjointExpressionConsolidationWorker ctx@(TransformContext isCtx _) e _scrut _t
       Nothing -> error ($curLoc ++ "no case-tree for " ++ showPpr fun)
 
 disjointExpressionConsolidationWorker _ e _ _ _ = return e
+
+-- | Take groups of recursive let-bindings out of the alternatives of a
+-- case-expression, if they don't mention variables that are bound there.
+--
+-- Doing the same for other let-bindings would hide the applications in them from
+-- 'collectGlobals'. It doesn't look inside recursive groups to begin with.
+floatRecursiveLets
+  :: InScopeSet
+  -- ^ All variables in the expression, both free and bound
+  -> Term
+  -> ([LetBinding], Term)
+floatRecursiveLets is0 e0 = (floated, e1)
+ where
+  (e1, (_, floated)) = State.runState (go [] e0) (is0, [])
+
+  -- The first argument is the list of variables bound by the expressions that we
+  -- traversed
+  go :: [Var Term] -> Term -> State (InScopeSet, [LetBinding]) Term
+  go bound = \case
+    Case scrut ty alts -> Case scrut ty <$> mapM (goAlt bound) alts
+    Let (NonRec i e) body -> Let (NonRec i e) <$> go (i : bound) body
+    Let (Rec binds) body -> goGroups bound (sccLetBindings binds) body
+    Tick tick e -> Tick tick <$> go bound e
+    e -> return e
+
+  goAlt bound (pat, e) = (pat,) <$> go (coerce tvs ++ ids ++ bound) e
+   where
+    (tvs, ids) = patIds pat
+
+  goGroups bound [] body = go bound body
+  goGroups bound (Graph.CyclicSCC binds : groups) body
+    | all (localVarsDoNotOccurIn bound . snd) binds = do
+        (isN, floatedN) <- State.get
+        let (isN1, binders) = List.mapAccumL uniqueBinder isN (map fst binds)
+            subst = extendIdSubstList (mkSubst isN1)
+                                      (zip (map fst binds) (map Var binders))
+            substitute = substTm "floatRecursiveLets" subst
+        State.put (isN1, zip binders (map (substitute . snd) binds) ++ floatedN)
+        goGroups bound (map (fmap (second substitute)) groups) (substitute body)
+  goGroups bound (group:groups) body = do
+    let binds = Graph.flattenSCC group
+    Let (mkBinds group) <$> goGroups (map fst binds ++ bound) groups body
+
+  mkBinds (Graph.AcyclicSCC (i, e)) = NonRec i e
+  mkBinds (Graph.CyclicSCC binds) = Rec binds
+
+  uniqueBinder isN i = (extendInScopeSet isN i1, i1)
+   where
+    i1 = uniqAway isN i
 
 decFunName :: Term -> OccName
 decFunName fun = last . Text.splitOn "." $ case collectArgs fun of
@@ -250,10 +364,13 @@ instance Applicative CaseTree where
     Branch scrut (zipWith (\(p1,a1) (_,a2) -> (p1,liftA2 f a1 a2)) alts1 alts2)
   liftA2 _ _ _ = error "CaseTree.liftA2: internal error, this should not happen."
 
+-- | Ticks and arguments of an application collected from an expression
+type AppliedTo = ([TickInfo], [Either Term Type])
+
 -- | Test if a 'CaseTree' collected from an expression indicates that
 -- application of a global binder is disjoint: occur in separate branches of a
 -- case-expression.
-isDisjoint :: CaseTree ([Either Term Type])
+isDisjoint :: CaseTree AppliedTo
            -> Bool
 isDisjoint (Branch _ [_]) = False
 isDisjoint ct = go ct
@@ -262,7 +379,8 @@ isDisjoint ct = go ct
     go (LB _ ct')           = go ct'
     go (Branch _ [])        = False
     go (Branch _ [(_,x)])   = go x
-    go b@(Branch _ (_:_:_)) = allEqual (map Either.rights (Foldable.toList b))
+    go b@(Branch _ (_:_:_)) =
+      allEqual (map (Either.rights . snd) (Foldable.toList b))
 
 -- | Test if all elements in a list are equal to each other.
 allEqual :: Eq a => [a] -> Bool
@@ -281,7 +399,7 @@ collectGlobals
   -- ^ List of already seen global binders
   -> Term
   -- ^ The expression
-  -> NormalizeSession (Term, InScopeSet, [(Term, CaseTree [Either Term Type])])
+  -> NormalizeSession (Term, InScopeSet, [(Term, CaseTree AppliedTo)])
 collectGlobals is0 substitution seen (Case scrut ty alts) = do
   rec (alts1, isAlts, collectedAlts) <-
         collectGlobalsAlts is0 substitution seen scrut1 alts
@@ -318,7 +436,7 @@ collectGlobals is0 substitution seen e@(collectArgsTicks -> (fun, args@(_:_), ti
         case isInteresting of
           Just fun1 | fun1 `notElem` seenInArgs -> do
             let e1 = Maybe.fromMaybe (mkApps (mkTicks fun1 ticks) args1) (List.lookup fun1 substitution)
-            return (e1,isArgs,(fun1,Leaf args1):collectedArgs)
+            return (e1,isArgs,(fun1,Leaf (ticks,args1)):collectedArgs)
           _ -> return (mkApps (mkTicks fun ticks) args1, isArgs, collectedArgs)
       _ -> return (e,is0,[])
 
@@ -355,7 +473,7 @@ collectGlobalsArgs
   -> NormalizeSession
        ( [Either Term Type]
        , InScopeSet
-       , [(Term, CaseTree [(Either Term Type)])]
+       , [(Term, CaseTree AppliedTo)]
        )
 collectGlobalsArgs is0 substitution seen args = do
     ((is1,_),(args',collected)) <- second unzip <$> List.mapAccumLM go (is0,seen) args
@@ -379,7 +497,7 @@ collectGlobalsAlts ::
   -> NormalizeSession
        ( [Alt]
        , InScopeSet
-       , [(Term, CaseTree [(Either Term Type)])]
+       , [(Term, CaseTree AppliedTo)]
        )
 collectGlobalsAlts is0 substitution seen scrut alts = do
     (is1,(alts',collected)) <- second unzip <$> List.mapAccumLM go is0 alts
@@ -405,7 +523,7 @@ collectGlobalsLbs ::
   -> NormalizeSession
        ( [LetBinding]
        , InScopeSet
-       , [(Term, CaseTree [(Either Term Type)])]
+       , [(Term, CaseTree AppliedTo)]
        )
 collectGlobalsLbs is0 substitution seen lbs = do
     let lbsSCCs = sccLetBindings lbs
@@ -417,7 +535,7 @@ collectGlobalsLbs is0 substitution seen lbs = do
        -> NormalizeSession
             ( (InScopeSet, [Term])
             , ( Graph.SCC LetBinding
-              , [(Term, CaseTree [(Either Term Type)])]
+              , [(Term, CaseTree AppliedTo)]
               )
             )
     go (isN0,s) (Graph.AcyclicSCC (id_, e)) = do
@@ -452,17 +570,20 @@ mkDisjointGroup
   :: InScopeSet
   -- ^ Variables in scope at the very top of the case-tree, i.e., the original
   -- expression
-  -> (Term,CaseTree [Either Term Type])
+  -> (Term,CaseTree AppliedTo)
   -- ^ Case-tree of arguments belonging to the applied term.
   -> NormalizeSession Term
 mkDisjointGroup inScope (fun,cs) = do
     tcm <- Lens.view tcCache
     let funName = decFunName fun
-        argLen = case Foldable.toList cs of
+        (ticks,args) = unzip (Foldable.toList cs)
+        argLen = case args of
                    [] -> error "mkDisjointGroup: no disjoint groups"
                    l:_ -> length l
+        -- Keep the ticks, e.g. names given by the user, that all applications share
+        sharedTicks = foldr1 List.intersect ticks
         csT :: [CaseTree (Either Term Type)] -- "Transposed" 'CaseTree [Either Term Type]'
-        csT = map (\i -> fmap (!!i) cs) [0..(argLen-1)] -- sequenceA does the wrong thing
+        csT = map (\i -> fmap ((!!i) . snd) cs) [0..(argLen-1)] -- sequenceA does the wrong thing
     (lbs,newArgs) <- List.mapAccumRM (\lbs (c,pos) -> do
       let cL = Foldable.toList c
       case (cL, areShared tcm inScope (fmap (first stripTicks) cL)) of
@@ -483,7 +604,7 @@ mkDisjointGroup inScope (fun,cs) = do
         ([], _) ->
           error "mkDisjointGroup: no arguments"
       ) [] (zip csT [0..])
-    let funApp = mkApps fun newArgs
+    let funApp = mkApps (mkTicks fun sharedTicks) newArgs
     tupTcm <- Lens.view tupleTcCache
     case lbs of
       [] ->
@@ -547,20 +668,24 @@ disJointSelProj inScope argTy cs funName argN = do
 --        equality, hence we don't have to care about the shape of the proof.
 areShared :: TyConMap -> InScopeSet -> [Either Term Type] -> Bool
 areShared _   _       []       = True
-areShared tcm inScope xs@(x:_) = noFV1 && (isProof x || allEqual xs)
+areShared tcm inScope xs@(x:_) =
+  x `onlyMentions` inScope && (isProof x || allEqual xs)
  where
-  noFV1 = case x of
-    Right ty -> getAll (Lens.foldMapOf (typeFreeVars' isLocallyBound mempty)
-                                       (const (All False)) ty)
-    Left tm  -> getAll (Lens.foldMapOf (termFreeVars' isLocallyBound)
-                                       (const (All False)) tm)
-
-  isLocallyBound v = isLocalId v && v `notElemInScopeSet` inScope
-
   isProof (Left co) = case tyView (inferCoreTypeOf tcm co) of
     TyConApp (nameOcc -> nm) _ ->  nm == fromTHName ''(~)
     _ -> False
   isProof _ = False
+
+-- | Test if all free local variables of a term or type are in scope
+onlyMentions :: Either Term Type -> InScopeSet -> Bool
+onlyMentions x inScope = case x of
+  Right ty -> getAll (Lens.foldMapOf (typeFreeVars' isLocallyBound mempty)
+                                     (const (All False)) ty)
+  Left tm  -> getAll (Lens.foldMapOf (termFreeVars' isLocallyBound)
+                                     (const (All False)) tm)
+ where
+  isLocallyBound :: Var a -> Bool
+  isLocallyBound v = not (isGlobalId v) && v `notElemInScopeSet` inScope
 
 -- | Create a case-expression that selects between the distinct arguments given
 -- a case-tree
@@ -744,54 +869,20 @@ interestingToLift inScope _ e@(Var v) _ ticks =
      else Nothing
 interestingToLift inScope eval e@(Prim pInfo) args ticks
   | NoDeDup `notElem` ticks = do
-  let anyArgNotConstant = any (not . isConstant) lArgs
-  case List.lookup (primName pInfo) interestingPrims of
-    Just t | t || anyArgNotConstant -> (Just e)
-    _ | DeDup `elem` ticks -> (Just e)
-    _ ->
-      if isHOTy (coreTypeOf pInfo) then do
-        let anyInteresting = List.any (Maybe.isJust . isInteresting) lArgs
-        if anyInteresting then Just e else Nothing
-      else
-        Nothing
+  let notCheap
+        | primName pInfo `HashSet.member` multiplications = bothNotPow2
+        | primName pInfo `HashSet.member` divisions = lastNotPow2
+        | otherwise = False
+  if notCheap || DeDup `elem` ticks then
+    Just e
+  else if isHOTy (coreTypeOf pInfo) then do
+    let anyInteresting = List.any (Maybe.isJust . isInteresting) lArgs
+    if anyInteresting then Just e else Nothing
+  else
+    Nothing
 
   where
     isInteresting = (\(x, y, z) -> interestingToLift inScope eval x y z) . collectArgsTicks
-    interestingPrims = map (first fromTHName)
-      [('(Clash.Sized.Internal.BitVector.*#),bothNotPow2)
-      ,('Clash.Sized.Internal.BitVector.times#,bothNotPow2)
-      ,('Clash.Sized.Internal.BitVector.quot#,lastNotPow2)
-      ,('Clash.Sized.Internal.BitVector.rem#,lastNotPow2)
-      ,('(Clash.Sized.Internal.Index.*#),bothNotPow2)
-      ,('Clash.Sized.Internal.Index.times#,bothNotPow2)
-      ,('Clash.Sized.Internal.Index.quot#,lastNotPow2)
-      ,('Clash.Sized.Internal.Index.rem#,lastNotPow2)
-      ,('(Clash.Sized.Internal.Signed.*#),bothNotPow2)
-      ,('Clash.Sized.Internal.Signed.times#,bothNotPow2)
-      ,('Clash.Sized.Internal.Signed.rem#,lastNotPow2)
-      ,('Clash.Sized.Internal.Signed.quot#,lastNotPow2)
-      ,('Clash.Sized.Internal.Signed.div#,lastNotPow2)
-      ,('Clash.Sized.Internal.Signed.mod#,lastNotPow2)
-      ,('(Clash.Sized.Internal.Unsigned.*#),bothNotPow2)
-      ,('Clash.Sized.Internal.Unsigned.times#,bothNotPow2)
-      ,('Clash.Sized.Internal.Unsigned.quot#,lastNotPow2)
-      ,('Clash.Sized.Internal.Unsigned.rem#,lastNotPow2)
-      ,('GHC.Base.quotInt,lastNotPow2)
-      ,('GHC.Base.remInt,lastNotPow2)
-      ,('GHC.Base.divInt,lastNotPow2)
-      ,('GHC.Base.modInt,lastNotPow2)
-      ,('GHC.Classes.divInt#,lastNotPow2)
-      ,('GHC.Classes.modInt#,lastNotPow2)
-      ,('GHC.Num.Integer.integerMul,bothNotPow2)
-      ,('GHC.Num.Integer.integerDiv,lastNotPow2)
-      ,('GHC.Num.Integer.integerMod,lastNotPow2)
-      ,('GHC.Num.Integer.integerQuot,lastNotPow2)
-      ,('GHC.Num.Integer.integerRem,lastNotPow2)
-      ,('(GHC.Prim.*#),bothNotPow2)
-      ,('GHC.Prim.quotInt#,lastNotPow2)
-      ,('GHC.Prim.remInt#,lastNotPow2)
-      ]
-
     lArgs       = Either.lefts args
 
     lastNotPow2 = case lArgs of
@@ -807,13 +898,30 @@ interestingToLift inScope eval e@(Prim pInfo) args ticks
                 (_:rest) -> go rest
 
     termIsPow2 e' = case eval e' of
-      Literal (IntegerLiteral n) -> isPow2 n
+      Literal l -> literalIsPow2 l
       a -> case collectArgs a of
+        -- E.g. `I# 2#`
+        (Data _,[Left (Literal l)]) -> literalIsPow2 l
         (Prim p,[Right _,Left _,       Left (Literal (IntegerLiteral n))])
           | isFromInt (primName p) -> isPow2 n
         (Prim p,[Right _,Left _,Left _,Left (Literal (IntegerLiteral n))])
           | primName p == fromTHName 'Clash.Sized.Internal.BitVector.fromInteger#  -> isPow2 n
         _ -> False
+
+    literalIsPow2 l = case l of
+      IntegerLiteral n -> isPow2 n
+      NaturalLiteral n -> isPow2 n
+      IntLiteral n -> isPow2 n
+      Int8Literal n -> isPow2 n
+      Int16Literal n -> isPow2 n
+      Int32Literal n -> isPow2 n
+      Int64Literal n -> isPow2 n
+      WordLiteral n -> isPow2 n
+      Word8Literal n -> isPow2 n
+      Word16Literal n -> isPow2 n
+      Word32Literal n -> isPow2 n
+      Word64Literal n -> isPow2 n
+      _ -> False
 
     -- This used to contain (x /= 0), but multiplying by zero is free
     isPow2 x = (x .&. (complement x + 1)) == x
@@ -822,6 +930,88 @@ interestingToLift inScope eval e@(Prim pInfo) args ticks
       (args',_) -> any isPolyFunTy (Either.rights args')
 
 interestingToLift _ _ _ _ _ = Nothing
+
+-- | Multiplications that 'interestingToLift' lifts out
+multiplications :: HashSet Text.Text
+multiplications = HashSet.fromList $ map fromTHName
+  [ '(Clash.Sized.Internal.BitVector.*#)
+  , 'Clash.Sized.Internal.BitVector.times#
+  , '(Clash.Sized.Internal.Index.*#)
+  , 'Clash.Sized.Internal.Index.times#
+  , '(Clash.Sized.Internal.Signed.*#)
+  , 'Clash.Sized.Internal.Signed.times#
+  , '(Clash.Sized.Internal.Unsigned.*#)
+  , 'Clash.Sized.Internal.Unsigned.times#
+  , 'GHC.Num.Integer.integerMul
+  , 'GHC.Num.Natural.naturalMul
+  , '(GHC.Prim.*#)
+  , 'GHC.Prim.timesInt8#
+  , 'GHC.Prim.timesInt16#
+  , 'GHC.Prim.timesInt32#
+  , 'GHC.Prim.timesInt64#
+  , 'GHC.Prim.timesWord#
+  , 'GHC.Prim.timesWord8#
+  , 'GHC.Prim.timesWord16#
+  , 'GHC.Prim.timesWord32#
+  , 'GHC.Prim.timesWord64#
+  ]
+
+-- | Division-like operations that 'interestingToLift' lifts out
+divisions :: HashSet Text.Text
+divisions = HashSet.fromList $ map fromTHName
+  [ 'Clash.Sized.Internal.BitVector.quot#
+  , 'Clash.Sized.Internal.BitVector.rem#
+  , 'Clash.Sized.Internal.Index.quot#
+  , 'Clash.Sized.Internal.Index.rem#
+  , 'Clash.Sized.Internal.Signed.rem#
+  , 'Clash.Sized.Internal.Signed.quot#
+  , 'Clash.Sized.Internal.Signed.div#
+  , 'Clash.Sized.Internal.Signed.mod#
+  , 'Clash.Sized.Internal.Unsigned.quot#
+  , 'Clash.Sized.Internal.Unsigned.rem#
+  , 'GHC.Base.quotInt
+  , 'GHC.Base.remInt
+  , 'GHC.Base.divInt
+  , 'GHC.Base.modInt
+  , 'GHC.Classes.divInt#
+  , 'GHC.Classes.modInt#
+  , 'GHC.Num.Integer.integerDiv
+  , 'GHC.Num.Integer.integerMod
+  , 'GHC.Num.Integer.integerQuot
+  , 'GHC.Num.Integer.integerRem
+  , 'GHC.Num.Integer.integerDivMod#
+  , 'GHC.Num.Integer.integerQuotRem#
+  , 'GHC.Num.Natural.naturalQuot
+  , 'GHC.Num.Natural.naturalRem
+  , 'GHC.Prim.quotInt#
+  , 'GHC.Prim.remInt#
+  , 'GHC.Prim.quotRemInt#
+  , 'GHC.Prim.quotInt8#
+  , 'GHC.Prim.remInt8#
+  , 'GHC.Prim.quotRemInt8#
+  , 'GHC.Prim.quotInt16#
+  , 'GHC.Prim.remInt16#
+  , 'GHC.Prim.quotRemInt16#
+  , 'GHC.Prim.quotInt32#
+  , 'GHC.Prim.remInt32#
+  , 'GHC.Prim.quotRemInt32#
+  , 'GHC.Prim.quotInt64#
+  , 'GHC.Prim.remInt64#
+  , 'GHC.Prim.quotWord#
+  , 'GHC.Prim.remWord#
+  , 'GHC.Prim.quotRemWord#
+  , 'GHC.Prim.quotWord8#
+  , 'GHC.Prim.remWord8#
+  , 'GHC.Prim.quotRemWord8#
+  , 'GHC.Prim.quotWord16#
+  , 'GHC.Prim.remWord16#
+  , 'GHC.Prim.quotRemWord16#
+  , 'GHC.Prim.quotWord32#
+  , 'GHC.Prim.remWord32#
+  , 'GHC.Prim.quotRemWord32#
+  , 'GHC.Prim.quotWord64#
+  , 'GHC.Prim.remWord64#
+  ]
 
 fromTHName :: TH.Name -> Text.Text
 fromTHName = Text.pack . show

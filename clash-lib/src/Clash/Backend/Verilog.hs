@@ -26,6 +26,7 @@ module Clash.Backend.Verilog
   , bits
   , bit_char
   , noEmptyInit
+  , signedIfSigned
   -- * split ranges
   , Range (..)
   , continueWithRange
@@ -402,12 +403,22 @@ verilogTypeMark = const emptyDoc
 
 -- | Convert a Netlist HWType to an error Verilog value for that type
 verilogTypeErrValue :: HWType -> VerilogM Doc
-verilogTypeErrValue ty = do
+verilogTypeErrValue ty = signedIfSigned ty $ do
   udf <- Ap (use undefValue)
   case udf of
     Nothing       -> braces (int (typeSize ty) <+> braces "1'bx")
     Just Nothing  -> int (typeSize ty) <> "'d0 /* undefined */"
     Just (Just x) -> braces (int (typeSize ty) <+> braces ("1'b" <> int x)) <+> "/* undefined */"
+
+-- | Make an unsigned expression signed if its type is signed. One unsigned
+-- operand or alternative makes the whole expression around it unsigned, so that
+-- @>>>@ shifts in zeros, for example.
+--
+-- TODO: Surely there is a better way than string matching..
+signedIfSigned :: Applicative m => HWType -> Ap m Doc -> Ap m Doc
+signedIfSigned ty e = case snd (stripAttributes ty) of
+  Signed _ -> "$signed" <> parens e
+  _ -> e
 
 verilogRecSel
   :: HWType
@@ -651,10 +662,16 @@ seq_ (AlwaysComb ds) =
   "end"
 
 seq_ (Branch scrut scrutTy es) =
-    "case" <> parens (expr_ True scrut) <> line <>
+    keyword <> parens (expr_ True scrut) <> line <>
       (indent 2 $ vcat $ conds es) <> line <>
     "endcase"
    where
+    (keyword, patLit) = case scrutTy of
+      CustomSP {} -> ("casez", patLitCustom scrutTy)
+      CustomSum {} -> ("casez", patLitCustom scrutTy)
+      CustomProduct {} -> ("casez", patLitCustom scrutTy)
+      _ -> ("case", exprLitV (Just (scrutTy,conSize scrutTy)))
+
     conds :: [(Maybe Literal,[Seq])] -> VerilogM [Doc]
     conds [] =
       return []
@@ -667,7 +684,7 @@ seq_ (Branch scrut scrutTy es) =
         indent 2 (seqs sq) <> line <>
       "end") <:> return []
     conds ((Just c ,sq):es') =
-      (exprLitV (Just (scrutTy,conSize scrutTy)) c <+> colon <+> "begin" <> conComment scrutTy (Just c) <> line <>
+      (patLit c <+> colon <+> "begin" <> conComment scrutTy (Just c) <> line <>
         indent 2 (seqs sq) <> line <>
       "end") <:> conds es'
 
@@ -1034,7 +1051,7 @@ expr_ _ (Identifier id_ Nothing) = pretty id_
 expr_ _ (Identifier id_ (Just (Indexed (CustomSP _id dataRepr _size args,dcI,fI)))) =
   case fieldTy of
     Void {} -> error (unexpectedProjectionErrorMsg dataRepr dcI fI)
-    _       -> braces $ hcat $ punctuate ", " $ sequence ranges
+    _       -> signedIfSigned fieldTy $ braces $ hcat $ punctuate ", " $ sequence ranges
  where
   (ConstrRepr' _name _n _mask _value anns, _, fieldTypes) = args !! dcI
   ranges = map range' $ bitRanges (anns !! fI)
@@ -1047,7 +1064,7 @@ expr_ _ (Identifier d_ (Just (Indexed (CustomProduct _id dataRepr _size _maybeFi
   let ranges = map range' (bitRanges (anns !! fI)) in
   case fieldTy of
     Void {} -> error (unexpectedProjectionErrorMsg dataRepr dcI fI)
-    _       -> braces $ hcat $ punctuate ", " $ sequence ranges
+    _       -> signedIfSigned fieldTy $ braces $ hcat $ punctuate ", " $ sequence ranges
  where
   (_fieldAnn, fieldTy) = indexNote ($(curLoc) ++ "panic") tys fI
   range' (start, end) = pretty d_ <> brackets (int start <> ":" <> int end)
@@ -1078,14 +1095,9 @@ expr_ _ (Identifier id_ (Just (Indexed ((BitVector w),_,1)))) = do
 
 expr_ _ (Identifier id_ (Just m)) = case modifier (Contiguous 0 0) m of
   Nothing -> pretty id_
-  Just (Contiguous start end,resTy) -> case resTy of
-    Signed _ -> "$signed" <> parens (slice start end)
-    _        -> slice start end
+  Just (Contiguous start end,resTy) -> signedIfSigned resTy (slice start end)
   Just (Split rs,resTy) ->
-    let rs1 = listBraces (mapM (\(start,end,_) -> slice start end) rs) in
-    case resTy of
-      Signed _ -> "$signed" <> parens rs1
-      _ -> rs1
+    signedIfSigned resTy $ listBraces (mapM (\(start,end,_) -> slice start end) rs)
 
  where
   slice s e = pretty id_ <> brackets (int s <> colon <> int e)
@@ -1250,6 +1262,8 @@ exprLit k (Just (hty,sz)) (NumLit i0) = case hty of
    | 0 <= i0 && i0 < n -> int (typeSize hty) <> string "'d" <> integer i0
    | otherwise         -> hdlTypeErrValue hty
   Signed _
+   -- @8'sd128@ already is -128. Negating it gives 128 in a wider expression.
+   | i < 0, i == negate (2 ^ (sz - 1)) -> int sz <> string "'sd" <> integer (abs i)
    | i < 0     -> string "-" <> int sz <> string "'sd" <> integer (abs i)
    | otherwise -> int sz <> string "'sd" <> integer i
   _ -> int sz <> string "'b" <> blit

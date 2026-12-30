@@ -83,6 +83,12 @@ data ClashWarning
   -- Only reported when invariants are being checked (@-fclash-debug@).
   --
   -- Flag: @-Wclash-unmatchable-constant@
+  | WarnInlineLimit
+  -- ^ A function that isn't recursive is inlined far more often than the inline
+  -- limit (@-fclash-inline-limit@), so compilation can take very long, and the
+  -- result can contain a lot of duplicated hardware.
+  --
+  -- Flag: @-Wclash-inline-limit@
   deriving (Show, Eq, Ord, Enum, Bounded, Generic, NFData, Hashable)
 
 -- | The name of a warning as used in command line flags, e.g.
@@ -95,6 +101,7 @@ warningName = \case
   WarnCastSpecialization -> "clash-cast-specialization"
   WarnIntegerNarrowing -> "clash-integer-narrowing"
   WarnUnmatchableConstant -> "clash-unmatchable-constant"
+  WarnInlineLimit -> "clash-inline-limit"
 
 -- | Inverse of 'warningName'
 parseWarningName :: String -> Maybe ClashWarning

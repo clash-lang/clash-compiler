@@ -24,37 +24,45 @@ module Clash.Normalize.Transformations.Reduce
   ) where
 
 import qualified Control.Lens as Lens
+import qualified Control.Monad as Monad
 import Control.Monad.Trans.Except (runExcept)
+import Control.Monad.Writer (listen)
 import qualified Data.Either as Either
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.List.Extra as List
 import qualified Data.Maybe as Maybe
 import Data.Maybe (fromMaybe, listToMaybe)
+import qualified Data.Monoid as Monoid (Any(..))
 import Data.Text (Text)
 import GHC.Stack (HasCallStack)
 
+import Clash.Core.DataCon (DataCon(..))
 import Clash.Core.FreeVars (typeFreeVars)
 import Clash.Core.HasType
+import Clash.Core.Literal (Literal(..))
 import Clash.Core.Name (nameOcc)
 import Clash.Core.Pretty (showPpr)
 import Clash.Core.Subst (Subst, extendIdSubst, substTm)
 import Clash.Core.Term
-  ( CoreContext(..), LetBinding, PrimInfo(..), Term(..), TickInfo(..)
+  ( CoreContext(..), LetBinding, Pat(..), PrimInfo(..), Term(..), TickInfo(..)
   , WorkInfo(..), collectArgs, collectArgsTicks, mkApps, mkTicks, mkTmApps)
 import Clash.Core.TyCon (TyCon(..), TyConMap, tyConDataCons)
 import Clash.Core.Type
   (Type, TypeView(..), mkTyConApp, splitFunForallTy, tyView, coreView, normalizeType)
-import Clash.Core.Util (mkVec, shouldSplit, tyNatSize, mkInternalVar)
+import Clash.Core.Util
+  ( dataConInstArgTysE, mkInternalVar, mkVec, mkWildValBinder, shouldSplit
+  , tyNatSize)
 import Clash.Core.VarEnv (extendInScopeSet)
 import qualified Clash.Data.UniqMap as UniqMap
 import Clash.Normalize.PrimitiveReductions
+import Clash.Normalize.Transformations.Case (dataToTagNames)
 import Clash.Normalize.Transformations.Specialize (zeroWidthTypeElem)
 import Clash.Normalize.Types (NormalizeSession)
 import Clash.Normalize.Util (shouldReduce)
 import Clash.Rewrite.StrategyDSL (Transformation, onApp, toTransformation)
 import Clash.Rewrite.Types (TransformContext(..), tcCache, normalizeUltra)
-import Clash.Rewrite.Util (changed, isUntranslatableType, setChanged, whnfRW)
+import Clash.Rewrite.Util (changed, evalPrim, isUntranslatableType, setChanged)
 import qualified Clash.Sized.Internal.BitVector
 import qualified Clash.Sized.RTree
 import qualified Clash.Sized.Vector
@@ -102,13 +110,7 @@ reduceConstWorker
 -- (@(g x) a b c@) the evaluator reduces the whole thing to WHNF anyway, so it
 -- folds @g x@ as part of folding the root. Skip the evaluator call here.
 reduceConstWorker (TransformContext _ (AppFun:_)) e _appFunction _appArgument = return e
-reduceConstWorker ctx e _appFunction _appArgument
-  | (Prim p0, _) <- collectArgs e
-  = whnfRW False ctx e $ \_ctx1 e1 -> case e1 of
-      (collectArgs -> (Prim p1, _)) | primName p0 == primName p1 -> return e
-      _ -> changed e1
-
-reduceConstWorker _ e _ _ = return e
+reduceConstWorker ctx e _appFunction _appArgument = evalPrim ctx e
 {-# SCC reduceConstWorker #-}
 
 -- | Replace primitives by their "definition" if they would lead to let-bindings
@@ -201,18 +203,30 @@ reducePrimWorker c e _appFunction _appArgument
           Nothing -> return e
           Just handler -> do
             ultraArg <- Lens.view normalizeUltra
-            handler ReducePrimContext
+            -- The result of a primitive can be a (polymorphic) function that is
+            -- applied to further arguments. These don't concern the handlers.
+            let
+              primArity = length (fst (splitFunForallTy (primType p)))
+              (primArgs, extraArgs) = splitAt primArity args
+              (primApp, primAppTy, primResTy)
+                | null extraArgs = (e, eTy, resTy)
+                | otherwise =
+                    let app = mkApps (mkTicks (Prim p) ticks) primArgs
+                        appTy = inferCoreTypeOf tcm app
+                     in (app, appTy, snd (splitFunForallTy appTy))
+            (primApp1, Monoid.getAny -> isReduced) <- listen $ handler ReducePrimContext
               { transformContext = c
-              , originalTerm = e
+              , originalTerm = primApp
               , primInfo = p
-              , primArguments = args
+              , primArguments = primArgs
               , primTicks = ticks
               , tyConMap = tcm
               , ultra = ultraArg
-              , termType = eTy
-              , resultType = resTy
-              , resultTypeView = tv
+              , termType = primAppTy
+              , resultType = primResTy
+              , resultTypeView = tyView (coreView tcm primResTy)
               }
+            return (if isReduced then mkApps primApp1 extraArgs else e)
 
 reducePrimWorker _ e _ _ = return e
 {-# SCC reducePrimWorker #-}
@@ -284,7 +298,8 @@ type ReducePrimHandler
 -- a handler whose guards do not apply returns 'originalTerm' unchanged, like
 -- the fall-through of the @case@ did.
 reducePrimImpls :: HashMap Text ReducePrimHandler
-reducePrimImpls = HashMap.fromList
+reducePrimImpls = HashMap.fromList $
+  [ (name, reduceDataToTagHandler) | name <- dataToTagNames ] ++
   [ ($(textNameLit 'Clash.Sized.Vector.zipWith), reduceZipWithHandler)
   , ($(textNameLit 'Clash.Sized.Vector.map), reduceMapHandler)
   , ($(textNameLit 'Clash.Sized.Vector.traverse#), reduceTraverseHandler)
@@ -307,11 +322,45 @@ reducePrimImpls = HashMap.fromList
   , ($(textNameLit 'Clash.Sized.Vector.iterateI), reduceIterateIHandler)
   , ($(textNameLit 'Clash.Sized.Vector.dtfold), reduceDTFoldHandler)
   , ($(textNameLit 'Clash.Sized.Vector.reverse), reduceReverseHandler)
+  , ($(textNameLit 'Clash.Sized.Vector.concat), reduceRearrangeHandler keepOrder)
+  , ($(textNameLit 'Clash.Sized.Vector.rotateLeftS), reduceRearrangeHandler rotateLeftOrder)
+  , ($(textNameLit 'Clash.Sized.Vector.rotateRightS), reduceRearrangeHandler rotateRightOrder)
+  , ($(textNameLit 'Clash.Sized.Vector.select), reduceRearrangeHandler selectOrder)
+  , ($(textNameLit 'Clash.Sized.Vector.splitAt), reduceRearrangeHandler keepOrder)
+  , ($(textNameLit 'Clash.Sized.RTree.textract), reduceRearrangeHandler keepOrder)
+  , ($(textNameLit 'Clash.Sized.RTree.tsplit), reduceRearrangeHandler keepOrder)
   , ($(textNameLit 'Clash.Sized.RTree.tdfold), reduceTDFoldHandler)
   , ($(textNameLit 'Clash.Sized.RTree.treplicate), reduceTReplicateHandler)
   , ($(textNameLit 'Clash.Sized.Internal.BitVector.split#), reduceSplitHandler)
   , ($(textNameLit 'Clash.Sized.Internal.BitVector.eq#), reduceEqHandler)
   ]
+
+-- | Turn @dataToTag# x@ into a case-expression on @x@ if @x@ has no hardware
+-- representation. The transformations that remove such values only look at the
+-- subjects of case-expressions.
+reduceDataToTagHandler :: ReducePrimHandler
+reduceDataToTagHandler ReducePrimContext{..}
+  | [x] <- Either.lefts primArguments
+  , let xTy = coreView tyConMap (inferCoreTypeOf tyConMap x)
+  , TyConApp tcNm tyArgs <- tyView xTy
+  , Just (tyConDataCons -> dcs@(_:_)) <- UniqMap.lookup tcNm tyConMap
+  = do
+    nonRep <- isUntranslatableType_not_poly xTy
+    let fieldTysM = traverse (\dc -> dataConInstArgTysE is0 tyConMap dc tyArgs) dcs
+    case Monad.guard nonRep *> fieldTysM of
+      Just fieldTys -> do
+        alts <- Monad.zipWithM tagAlt dcs fieldTys
+        changed (mkTicks (Case x resultType alts) primTicks)
+      Nothing -> return originalTerm
+  | otherwise
+  = return originalTerm
+ where
+  is0 = tfInScope transformContext
+
+  tagAlt dc fieldTys = do
+    wilds <- mapM (mkWildValBinder is0) fieldTys
+    let tag = Literal (IntLiteral (toInteger (dcTag dc - 1)))
+    pure (DataPat dc (dcExtTyVars dc) wilds, tag)
 
 reduceZipWithHandler :: ReducePrimHandler
 reduceZipWithHandler ReducePrimContext{..}
@@ -407,7 +456,7 @@ reduceFoldrHandler ReducePrimContext{..}
       Right n -> do
         aNonRep <- isUntranslatableType_not_poly aTy
         bNonRep <- isUntranslatableType_not_poly bTy
-        shouldReduce1 <- List.orM [ pure ultra
+        shouldReduce1 <- List.orM [ pure (ultra || n < 2)
                              , shouldReduce (tfContext transformContext)
                              , pure (aNonRep || bNonRep)
                              -- Note [Unroll shouldSplit types]
@@ -561,12 +610,12 @@ reduceUnconcatHandler ReducePrimContext{..}
   = return originalTerm
 
 reduceTransposeHandler :: ReducePrimHandler
-reduceTransposeHandler ReducePrimContext{..}
+reduceTransposeHandler context@ReducePrimContext{..}
   | (tmArgs,[mTy,nTy,aTy]) <- Either.partitionEithers primArguments
   = case (runExcept (tyNatSize tyConMap nTy), runExcept (tyNatSize tyConMap mTy)) of
       (Right n, Right 0) -> abstractOverMissingArgs primTicks tmArgs termType transformContext
                               (reduceTranspose n 0 aTy)
-      _ -> return originalTerm
+      _ -> reduceRearrangeHandler transposeOrder context
   | length primArguments >= 3
   = error ("reducePrim: transpose bad args" <> showPpr originalTerm)
   | otherwise
@@ -694,14 +743,79 @@ reduceDTFoldHandler ReducePrimContext{..}
   = return originalTerm
 
 reduceReverseHandler :: ReducePrimHandler
-reduceReverseHandler ReducePrimContext{..}
+reduceReverseHandler context@ReducePrimContext{..}
   | ultra
   , (tmArgs,[nTy,aTy]) <- Either.partitionEithers primArguments
   , Right n <- runExcept (tyNatSize tyConMap nTy)
   = abstractOverMissingArgs primTicks tmArgs termType transformContext
       (reduceReverse n aTy)
   | otherwise
+  = reduceRearrangeHandler reverseOrder context
+
+-- | Reduce a primitive that only selects or reorders the elements of a
+-- 'Clash.Sized.Vector.Vec' or 'Clash.Sized.RTree.RTree', if these are not
+-- representable or the result has to be constant. See 'reduceRearrange'.
+reduceRearrangeHandler
+  :: ([Integer] -> [Integer])
+  -- ^ Position in the argument of each element of the result, given the numbers
+  -- among the type arguments of the primitive
+  -> ReducePrimHandler
+reduceRearrangeHandler order ReducePrimContext{..}
+  | (declaredArgs, declaredResTy) <- splitFunForallTy (primType primInfo)
+  , length declaredArgs == length primArguments
+  , [(declaredArgTy, arg)] <-
+      [ (ty, arg) | (Right ty, Left arg) <- zip declaredArgs primArguments, isContainer ty ]
+  -- All type arguments but one, the element type, are numbers
+  , ([_], sizes) <-
+      Either.partitionEithers [ runExcept (tyNatSize tyConMap ty) | Right ty <- primArguments ]
+  = do
+    nonRep <- isUntranslatableType_not_poly (inferCoreTypeOf tyConMap arg)
+    constant <- shouldReduce (tfContext transformContext)
+    let unknown = unknownParts declaredArgTy arg
+    -- Selecting the elements makes copies of the unknown parts. So leave vectors
+    -- of which all constructors are known to the evaluator, and first reduce the
+    -- primitives in the argument.
+    if constant || (nonRep && not (null unknown) && not (any isReducible unknown))
+       then (`mkTicks` primTicks) <$>
+              reduceRearrange (order sizes) declaredArgTy declaredResTy termType arg
+                transformContext
+       else return originalTerm
+  | otherwise
   = return originalTerm
+ where
+  isContainer ty = case tyView ty of
+    TyConApp tcNm [_, _] ->
+      nameOcc tcNm `elem` [vecTcName, $(textNameLit ''Clash.Sized.RTree.RTree)]
+    _ -> False
+
+  -- The parts of a term of which the constructor is not known. Does not look
+  -- inside trees, because the result of 'textract' is not the subject of a
+  -- case-expression, so the evaluator does not get to see it.
+  unknownParts ty e
+    | not (isContainer ty) = []
+    | Let _ body <- e = unknownParts ty body
+    | Tick _ e1 <- e = unknownParts ty e1
+    | (Data _, Either.lefts -> _co : args) <- collectArgs e
+    , TyConApp (nameOcc -> tcNm) [_, elTy] <- tyView ty
+    , tcNm == vecTcName
+    = concat (zipWith unknownParts [elTy, ty] args)
+    | otherwise = [e]
+
+  isReducible e = case collectArgs e of
+    (Prim p, _) -> HashMap.member (primName p) reducePrimImpls
+    _ -> False
+
+-- | Positions for 'reduceRearrangeHandler'. The numbers are in the order of the
+-- type arguments of the primitive.
+keepOrder, reverseOrder, rotateLeftOrder, rotateRightOrder, selectOrder, transposeOrder
+  :: [Integer] -> [Integer]
+keepOrder _ = [0 ..]
+reverseOrder sizes = [ n - 1 - i | [n] <- [sizes], i <- [0 ..] ]
+rotateLeftOrder sizes = [ (i + d) `mod` n | [n, d] <- [sizes], i <- [0 ..] ]
+rotateRightOrder sizes = [ (i - d) `mod` n | [n, d] <- [sizes], i <- [0 ..] ]
+selectOrder sizes = [ f + i * s | [_i, s, _n, f] <- [sizes], i <- [0 ..] ]
+transposeOrder sizes =
+  [ row * n + column | [n, m] <- [sizes], column <- [0 .. n - 1], row <- [0 .. m - 1] ]
 
 reduceTDFoldHandler :: ReducePrimHandler
 reduceTDFoldHandler ReducePrimContext{..}

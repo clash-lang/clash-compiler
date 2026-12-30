@@ -56,7 +56,7 @@ import           Clash.Annotations.SynthesisAttributes (Attr(..))
 import           Clash.Debug                          (traceIf)
 import           Clash.Backend
 import           Clash.Backend.Verilog
-  (bits, bit_char, encodingNote, exprLit, include, noEmptyInit, uselibs)
+  (bits, bit_char, encodingNote, exprLit, include, noEmptyInit, signedIfSigned, uselibs)
 import           Clash.Backend.Verilog.Time           (periodToString)
 import           Clash.Driver.Types                   (ClashOpts(..))
 import           Clash.Explicit.BlockRam.Internal     (unpackNats)
@@ -340,6 +340,9 @@ normaliseType ty@(SP _ elTys)      = do
   return (BitVector (typeSize ty))
 normaliseType (CustomSP _ _dataRepr size elTys) = do
   Ap $ mapM_ ((tyCache %=) . HashSet.insert) [ty | (_, _, subTys) <- elTys, ty <- subTys]
+  return (BitVector size)
+normaliseType (CustomProduct _ _dataRepr size _labels elTys) = do
+  Ap $ mapM_ ((tyCache %=) . HashSet.insert . snd) elTys
   return (BitVector size)
 normaliseType ty@(Index _) = return (Unsigned (typeSize ty))
 normaliseType ty@(Sum _ _) = return (BitVector (typeSize ty))
@@ -654,6 +657,7 @@ tyName (Unsigned n)          = "logic_vector_" <> int n
 tyName t@(Sum _ _)           = "logic_vector_" <> int (typeSize t)
 tyName t@(CustomSum _ _ _ _) = "logic_vector_" <> int (typeSize t)
 tyName t@(CustomSP _ _ _ _)  = "logic_vector_" <> int (typeSize t)
+tyName t@(CustomProduct {})  = "logic_vector_" <> int (typeSize t)
 tyName t@(Product nm _ _)      = do
   tN <- normaliseType t
   PP.pretty =<< Ap (makeCached tN nameCache prodName)
@@ -684,7 +688,7 @@ verilogTypeErrValue String = "\"ERROR\""
 verilogTypeErrValue ty = singularErrValue ty
 
 singularErrValue :: HWType -> SystemVerilogM Doc
-singularErrValue ty = do
+singularErrValue ty = signedIfSigned ty $ do
   udf <- Ap (use undefValue)
   case udf of
     Nothing       -> braces (int (typeSize ty) <+> braces "1'bx")
@@ -1002,10 +1006,16 @@ seq_ (AlwaysComb ds) =
   "end"
 
 seq_ (Branch scrut scrutTy es) =
-    "case" <> parens (expr_ True scrut) <> line <>
+    keyword <> parens (expr_ True scrut) <> line <>
       (indent 2 $ vcat $ conds es) <> line <>
     "endcase"
    where
+        (keyword, patLit) = case scrutTy of
+          CustomSP {} -> ("casez", patLitCustom scrutTy)
+          CustomSum {} -> ("casez", patLitCustom scrutTy)
+          CustomProduct {} -> ("casez", patLitCustom scrutTy)
+          _ -> ("case", exprLitSV (Just (scrutTy,conSize scrutTy)))
+
         conds :: [(Maybe Literal,[Seq])] -> SystemVerilogM [Doc]
         conds [] =
           return []
@@ -1018,7 +1028,7 @@ seq_ (Branch scrut scrutTy es) =
             indent 2 (seqs sq) <> line <>
           "end") <:> return []
         conds ((Just c ,sq):es') =
-          (exprLitSV (Just (scrutTy,conSize scrutTy)) c <+> colon <+> "begin" <> conComment scrutTy (Just c) <> line <>
+          (patLit c <+> colon <+> "begin" <> conComment scrutTy (Just c) <> line <>
             indent 2 (seqs sq) <> line <>
           "end") <:> conds es'
 

@@ -31,6 +31,7 @@ module Clash.Netlist.BlackBox
     , mkPrimitive
     , prepareBlackBox
     , isLiteral
+    , isIntLiteral
     ) where
 
 import           Control.Exception             (throw)
@@ -38,15 +39,16 @@ import           Control.Lens                  ((%=))
 import qualified Control.Lens                  as Lens
 import           Control.Monad                 (unless, replicateM, zipWithM)
 import           Control.Monad.Extra           (concatMapM)
+import           Control.Monad.State           (evalState)
 import           Data.Bifunctor                (first, second)
-import           Data.Either                   (lefts, partitionEithers)
+import           Data.Either                   (lefts, partitionEithers, rights)
 import           Data.Foldable                 (for_)
 import qualified Data.HashMap.Lazy             as HashMap
 import qualified Data.IntMap                   as IntMap
 import           Data.List.NonEmpty            (NonEmpty (..))
-import           Data.List                     (elemIndex, partition)
-import           Data.List.Extra               (countEq, mapAccumLM)
-import           Data.Maybe                    (listToMaybe, fromJust, fromMaybe)
+import           Data.List                     (mapAccumL, partition)
+import           Data.List.Extra               (mapAccumLM)
+import           Data.Maybe                    (listToMaybe, fromMaybe)
 import           Data.Monoid                   (Ap(getAp))
 import qualified Data.Set                      as Set
 import           Data.Text.Lazy                (fromStrict)
@@ -54,6 +56,7 @@ import qualified Data.Text.Lazy                as Text
 import           Data.Text                     (unpack)
 import qualified Data.Text                     as TextS
 import           Data.Text.Extra
+import           GHC.Exts                      (Int(..))
 import           GHC.Num.Integer               (Integer(..))
 import           GHC.Num.Natural               (Natural(..))
 import qualified GHC.Prim
@@ -71,16 +74,16 @@ import           Clash.Core.Name
   (Name (..), mkUnsafeSystemName)
 import qualified Clash.Netlist.Id              as Id
 import           Clash.Core.Pretty             (showPpr)
-import           Clash.Core.Subst              (extendIdSubst, mkSubst, substTm)
+import           Clash.Core.Subst              (deShadowTerm, extendIdSubst, mkSubst, substTm)
 import           Clash.Core.Term               as C
-  (IsMultiPrim (..), PrimInfo (..), Term (..), WorkInfo (..), collectArgs,
-   bindToList, collectArgsTicks, collectBndrs, mkApps, PrimUnfolding(..))
+  (Bind (..), IsMultiPrim (..), PrimInfo (..), Term (..), WorkInfo (..),
+   bindToList, collectArgs, collectArgsTicks, collectBndrs, mkApps,
+   mkTyApps, PrimUnfolding(..), stripAllTicks)
 import           Clash.Core.TermInfo
 import           Clash.Core.Type               as C
   (Type (..), ConstTy (..), TypeView (..), mkFunTy, splitFunTys, tyView)
 import           Clash.Core.TyCon              as C (TyConMap, tyConDataCons)
-import           Clash.Core.Util
-  (inverseTopSortLetBindings, splitShouldSplit)
+import           Clash.Core.Util               (splitShouldSplit, splitShouldSplitTerm)
 import           Clash.Core.Var                as V
   (Id, isGlobalId, mkLocalId, modifyVarName, varName, varType)
 import           Clash.Core.VarEnv
@@ -100,6 +103,7 @@ import           Clash.Normalize.Primitives    (removedArg)
 import           Clash.Primitives.Types        as P
 import qualified Clash.Primitives.Util         as P
 import           Clash.Signal.Internal         (ActiveEdge (..))
+import           Clash.Unique                  (Unique)
 import           Clash.Util
 import qualified Clash.Util.Interpolate        as I
 import qualified Clash.Warning                 as W
@@ -171,16 +175,18 @@ mkBlackBoxContext bbName declType resIds args@(lefts -> termArgs) = do
         return (im, [])
 
 prepareBlackBox
-  :: TextS.Text
+  :: DeclarationType
+  -- ^ Are we concurrent or sequential?
+  -> TextS.Text
   -> BlackBox
   -> BlackBoxContext
   -> NetlistMonad (BlackBox,[Declaration])
-prepareBlackBox _pNm templ bbCtx =
+prepareBlackBox declType _pNm templ bbCtx =
   case verifyBlackBoxContext bbCtx templ of
     Nothing -> do
       (t2,decls) <-
         onBlackBox
-          (fmap (first BBTemplate) . setSym bbCtx)
+          (fmap (first BBTemplate) . setSym declType bbCtx)
           (\bbName bbHash bbFunc -> pure (BBFunction bbName bbHash bbFunc, []))
           templ
       for_ decls goDecl
@@ -237,6 +243,15 @@ isLiteral e = case collectArgs e of
   (C.Literal _,_)  -> True
   _                -> False
 
+-- | Determine if a term is a number that a template can use with @~LIT@. Unlike
+-- 'isLiteral', this doesn't hold for primitives applied to literals.
+isIntLiteral :: Term -> Bool
+isIntLiteral e = case collectArgs e of
+  (C.Literal _, []) -> True
+  (Data _, [Left (C.Literal _)]) -> True
+  (Prim p, [Left (C.Literal _)]) -> primName p == showt 'I#
+  _ -> False
+
 
 mkArgument
   :: TextS.Text
@@ -256,7 +271,7 @@ mkArgument bbName bndr declType nArg e = do
     tcm   <- Lens.view tcCache
     let ty = inferCoreTypeOf tcm e
     iw    <- Lens.view intWidth
-    hwTyM <- fmap stripFiltered <$> N.termHWTypeM e
+    hwTyM <- N.coreTypeToHWTypeM' ty
     let eTyMsg = "(" ++ showPpr e ++ " :: " ++ showPpr ty ++ ")"
     ((e',t,l),d) <- case hwTyM of
       Nothing
@@ -282,9 +297,9 @@ mkArgument bbName bndr declType nArg e = do
         (Case scrut ty' [alt],[],_) -> do
           (projection,decls) <- mkProjection declType False (NetlistId bndr ty) scrut ty' alt
           return ((projection,hwTy,False),decls)
-        (Let _bnds _term, [], _ticks) -> do
-          (exprN, letDecls) <- mkExpr False declType (NetlistId bndr ty) e
-          return ((exprN,hwTy,False),letDecls)
+        (appF, [], _ticks) | isCaseOrLet appF -> do
+          (exprN, decls) <- mkExpr False declType (NetlistId bndr ty) e
+          return ((exprN,hwTy,False),decls)
         _ -> do
           let errMsg = [I.i|
             Forced to evaluate unexpected function argument:
@@ -297,6 +312,11 @@ mkArgument bbName bndr declType nArg e = do
           return ((Identifier (error ($(curLoc) ++ errMsg)) Nothing, hwTy, False), [])
 
     return ((e',t,l),d)
+ where
+  isCaseOrLet = \case
+    Case {} -> True
+    Let {} -> True
+    _ -> False
 
 -- | Extract a compiled primitive from a guarded primitive. Emit a warning if
 -- the guard wants to, or fail entirely.
@@ -440,7 +460,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
           tcm <- Lens.view tcCache
           let (args1, resArgs) = splitMultiPrimArgs (multiPrimInfo' tcm pInfo) args
           (bbCtx, ctxDcls) <- mkBlackBoxContext (primName pInfo) declType resArgs args1
-          (templ, templDecl) <- prepareBlackBox name template bbCtx
+          (templ, templDecl) <- prepareBlackBox declType name template bbCtx
           let bbDecl = N.BlackBoxD name (libraries p) (imports p) (includes p) templ bbCtx
           return (Noop, ctxDcls ++ templDecl ++ tickDecls ++ [bbDecl])
         p@(P.BlackBox {template, name=pNm, kind,outputUsage}) ->
@@ -450,7 +470,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
               case resM of
                 Just (dst',dstNm,dstDecl) -> do
                   (bbCtx,ctxDcls)   <- mkBlackBoxContext (primName pInfo) declType [dst'] args
-                  (templ,templDecl) <- prepareBlackBox pNm template bbCtx
+                  (templ,templDecl) <- prepareBlackBox declType pNm template bbCtx
                   let bbDecl = N.BlackBoxD pNm (libraries p) (imports p)
                                            (includes p) templ bbCtx
                   declareUse outputUsage dstNm
@@ -461,7 +481,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                   -- TODO: We should probably 'mkBlackBoxContext' to accept empty lists
                   let dst1 = mkLocalId ty (mkUnsafeSystemName "__VOID_TDECL_NOOP__" 0)
                   (bbCtx,ctxDcls) <- mkBlackBoxContext (primName pInfo) declType [dst1] args
-                  (templ,templDecl) <- prepareBlackBox pNm template bbCtx
+                  (templ,templDecl) <- prepareBlackBox declType pNm template bbCtx
                   let bbDecl = N.BlackBoxD pNm (libraries p) (imports p)
                                            (includes p) templ bbCtx
                   return (Noop, ctxDcls ++ templDecl ++ tickDecls ++ [bbDecl])
@@ -475,7 +495,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                   case resM of
                     Just (dst',dstNm,dstDecl) -> do
                       (bbCtx,ctxDcls) <- mkBlackBoxContext (primName pInfo) declType [dst'] args
-                      (bbTempl,templDecl) <- prepareBlackBox pNm template bbCtx
+                      (bbTempl,templDecl) <- prepareBlackBox declType pNm template bbCtx
                       let bbE =  BlackBoxE pNm (libraries p) (imports p) (includes p) bbTempl bbCtx bbEParen
                       tmpAssgn <- case declType of
                         Concurrent -> contAssign dstNm bbE
@@ -487,7 +507,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                       -- TODO: We should probably 'mkBlackBoxContext' to accept empty lists
                       let dst1 = mkLocalId ty (mkUnsafeSystemName "__VOID_TEXPRD_NOOP__" 0)
                       (bbCtx,ctxDcls) <- mkBlackBoxContext (primName pInfo) declType [dst1] args
-                      (templ,templDecl) <- prepareBlackBox pNm template bbCtx
+                      (templ,templDecl) <- prepareBlackBox declType pNm template bbCtx
                       let bbDecl = N.BlackBoxD pNm (libraries p) (imports p)
                                                (includes p) templ bbCtx
                       return (Noop, ctxDcls ++ templDecl ++ tickDecls ++ [bbDecl])
@@ -499,7 +519,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                   case resM of
                     Just (dst',_,_) -> do
                       (bbCtx,ctxDcls)      <- mkBlackBoxContext (primName pInfo) declType [dst'] args
-                      (bbTempl,templDecl0) <- prepareBlackBox pNm template bbCtx
+                      (bbTempl,templDecl0) <- prepareBlackBox declType pNm template bbCtx
                       let templDecl1 = case primName pInfo of
                             "Clash.Sized.Internal.BitVector.fromInteger#"
                               | [N.Literal _ (NumLit _), N.Literal _ _, N.Literal _ _] <- extractLiterals bbCtx -> []
@@ -518,7 +538,7 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                       -- TODO: We should probably 'mkBlackBoxContext' to accept empty lists
                       let dst1 = mkLocalId ty (mkUnsafeSystemName "__VOID_TEXPRE_NOOP__" 0)
                       (bbCtx,ctxDcls) <- mkBlackBoxContext (primName pInfo) declType [dst1] args
-                      (templ,templDecl) <- prepareBlackBox pNm template bbCtx
+                      (templ,templDecl) <- prepareBlackBox declType pNm template bbCtx
                       let bbDecl = N.BlackBoxD pNm (libraries p) (imports p)
                                                (includes p) templ bbCtx
                       return (Noop, ctxDcls ++ templDecl ++ tickDecls ++ [bbDecl])
@@ -583,79 +603,23 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
                   return (Noop, dstDecl ++ mealyDecls)
                 Nothing -> return (Noop,[])
 
-          | pNm == "Clash.Explicit.SimIO.bindSimIO#" -> do
-              (expr,decls) <- collectBindIO dst (lefts args)
-              resM <- resBndr True dst
-              case resM of
-                Just (_,dstNms,dstDecl) -> case expr of
-                  Noop ->
-                    return (Noop,decls)
-                  _ -> case dstNms of
-                    [dstNm] -> do
-                      declareUse (Proc Blocking) dstNm
-                      assn <- procAssign Blocking dstNm expr
-                      return ( Identifier dstNm Nothing
-                             , dstDecl ++ decls ++ [assn])
-                    _ -> error $ $(curLoc) ++ "bindSimIO: " ++ show resM
-                _ ->
-                  return (Noop,decls)
+          | pNm == "Clash.Explicit.SimIO.bindSimIO#" ->
+              case lefts args of
+                (action:fun:_) -> assignResult =<< applyToResults dst fun [action]
+                _ -> error "internal error: insufficient arguments"
 
-          | pNm == "Clash.Explicit.SimIO.apSimIO#" -> do
-              collectAppIO dst (lefts args) []
-
-          | pNm == "Clash.Explicit.SimIO.fmapSimIO#" -> do
-              resM <- resBndr1 True dst
-              case resM of
-                Just (_,dstNm,dstDecl) -> case lefts args of
-                  (fun0:arg0:_) -> do
-                    tcm <- Lens.view tcCache
-                    let arg1 = unSimIO tcm arg0
-                        fun1 = case fun0 of
-                          Lam b bE ->
-                            let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet fun0)
-                                subst = extendIdSubst (mkSubst is0) b arg1
-                            in  substTm "mkPrimitive.fmapSimIO" subst bE
-                          _ -> mkApps fun0 [Left arg1]
-                    (expr,bindDecls) <- mkExpr False Sequential dst fun1
-                    assn <- case expr of
-                              Noop -> pure []
-                              _ -> do declareUse (Proc Blocking) dstNm
-                                      assn <- procAssign Blocking dstNm expr
-                                      pure [assn]
-                    return (Identifier dstNm Nothing, dstDecl ++ bindDecls ++ assn)
-                  args1 -> error ("internal error: fmapSimIO# has insufficient arguments"
-                                  <> showPpr args1)
-                Nothing -> case lefts args of
-                  (_:arg0:_) -> do
-                    (_,bindDecls) <- mkExpr True Sequential dst arg0
-                    return (Noop, bindDecls)
-                  args1 -> error ("internal error: fmapSimIO# has insufficient arguments"
-                                  <> showPpr args1)
-
+          | pNm `elem` ["Clash.Explicit.SimIO.fmapSimIO#", "Clash.Explicit.SimIO.apSimIO#"] ->
+              assignResult =<< collectAppIO dst (mkApps (Prim pInfo) args)
 
           | pNm == "Clash.Explicit.SimIO.unSimIO#" ->
               case lefts args of
-                (arg:_) -> mkExpr False Sequential dst arg
+                (arg:_) -> assignResult =<< mkExpr False Sequential dst arg
                 _ -> error "internal error: insufficient arguments"
 
-          | pNm == "Clash.Explicit.SimIO.pureSimIO#" -> do
-              (expr,decls) <- case lefts args of
-                (arg:_) -> mkExpr False Sequential dst arg
+          | pNm == "Clash.Explicit.SimIO.pureSimIO#" ->
+              case lefts args of
+                (arg:_) -> assignResult =<< mkExpr False Sequential dst arg
                 _ -> error "internal error: insufficient arguments"
-              resM <- resBndr True dst
-              case resM of
-                Just (_,dstNms,dstDecl) -> case expr of
-                  Noop ->
-                    return (Noop,decls)
-                  _ -> case dstNms of
-                    [dstNm] -> do
-                      declareUse (Proc Blocking) dstNm
-                      assn <- procAssign Blocking dstNm expr
-                      return ( Identifier dstNm Nothing
-                             , dstDecl ++ decls ++ [assn])
-                    _ -> error "internal error"
-                _ ->
-                  return (Noop,decls)
 
           | pNm == showt 'IS -> do
               (expr,decls) <- case lefts args of
@@ -700,6 +664,22 @@ mkPrimitive bbEParen bbEasD declType dst pInfo args tickDecls =
               return (BlackBoxE "" [] [] []
                         (BBTemplate [Text $ mconcat ["NO_TRANSLATION_FOR:",fromStrict pNm]])
                         (emptyBBContext pNm) False,[])
+
+    -- Assign the result of a 'SimIO' action
+    assignResult :: (Expr, [Declaration]) -> NetlistMonad (Expr, [Declaration])
+    assignResult (Noop, decls) = return (Noop, decls)
+    assignResult (expr, decls) = do
+      resM <- resBndr True dst
+      case resM of
+        Nothing -> return (Noop, decls)
+        -- The last action already assigned to it
+        Just (_,[dstNm],_) | Identifier nm Nothing <- expr, nm == dstNm ->
+          return (expr, decls)
+        Just (_,[dstNm],dstDecl) -> do
+          declareUse (Proc Blocking) dstNm
+          assn <- procAssign Blocking dstNm expr
+          return (Identifier dstNm Nothing, dstDecl ++ decls ++ [assn])
+        _ -> error ($(curLoc) ++ "assignResult: " ++ show resM)
 
     -- Do we need to create a new identifier to assign the result?
     --
@@ -842,15 +822,19 @@ collectMealy
   -> [Term]
   -- ^ The arguments to 'mealyIO'
   -> NetlistMonad [Declaration]
-collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
-  let (lefts -> args0,res0) = collectBndrs mealyFun
-      is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet res0 <>
+collectMealy dstNm dst tcm (kd:clk:mealyFun0:mealyInit0:mealyIn:_) = do
+  -- With @-g@ there are ticks around the lambdas and the actions
+  let mealyFun = stripAllTicks mealyFun0
+      mealyInit = stripAllTicks mealyInit0
+      (lefts -> args0,res0) = collectBndrs mealyFun
+  bsN <- case res0 of
+    Let bsU _ -> sortSequentialBindings (bindToList bsU)
+    _ -> pure []
+  let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet res0 <>
                           Lens.foldMapOf freeIds unitVarSet mealyInit <>
                           Lens.foldMapOf freeIds unitVarSet mealyIn)
-      -- Given that we're creating a sequential list of statements from the
-      -- let-bindings, make sure that everything is inverse topologically sorted
       (bs,res) = case res0 of
-        Let (bindToList -> bsU) e | let bsN = inverseTopSortLetBindings bsU -> case e of
+        Let _ e -> case e of
           C.Var resN -> (bsN,resN)
           _ ->
             let u = case dst of
@@ -870,7 +854,9 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
       -- Take into account that the state argument is split over multiple
       -- binders because it contained types that are not allowed to occur in
       -- a HDL aggregate type
-      mealyInitLength = length (splitShouldSplit tcm [inferCoreTypeOf tcm mealyInit])
+      mealyInitLength = case tyView (inferCoreTypeOf tcm mealyInit) of
+        TyConApp _ [stateTy] -> length (splitShouldSplit tcm [stateTy])
+        _ -> error ("internal error:\n" ++ showPpr mealyInit)
       (sArgs,iArgs) = splitAt mealyInitLength args1
   -- Give all binders a unique name
   let sBindings = map (,mealyInit) sArgs ++ map (,mealyIn) iArgs ++ bs
@@ -950,10 +936,12 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
 
       (exprArg,inpDeclsMisc) <- mkExpr False Concurrent iDst mealyIn
 
-      argAssign <- case iBinders of
-        ((i,_):_) -> do assn <- contAssign (Id.unsafeFromCoreId i) exprArg
-                        pure [assn]
-        _ -> error "internal error: insufficient iBinders"
+      argAssign <- case exprArg of
+        Noop -> pure []
+        _ -> case iBinders of
+          ((i,_):_) -> do assn <- contAssign (Id.unsafeFromCoreId i) exprArg
+                          pure [assn]
+          _ -> error "internal error: insufficient iBinders"
 
       -- Split netdecl declarations and other declarations
       let (netDeclsSeqMisc,seqDeclsOther) = partition isNet (seqDecls ++ resDecls)
@@ -989,68 +977,52 @@ collectMealy dstNm dst tcm (kd:clk:mealyFun:mealyInit:mealyIn:_) = do
 
 collectMealy _ _ _ _ = error "internal error"
 
--- | Collect the sequential declarations for 'bindIO'
-collectBindIO :: NetlistId -> [Term] -> NetlistMonad (Expr,[Declaration])
-collectBindIO dst (m:Lam x q@e:_) = do
-  tcm <- Lens.view tcCache
-  (ds0,subst) <- collectAction tcm
-  let qS = substTm "collectBindIO1" subst q
-  case splitNormalized tcm qS of
-    Right (args,bs0,res) -> do
-      let bs = inverseTopSortLetBindings bs0
-      let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet qS)
-      normE <- mkUniqueNormalized is0 Nothing (args,bs,res)
-      case normE of
-        (_,_,[],_,[],binders,Just result) -> do
-          ds1 <- concatMapM (uncurry (mkDeclarations' Sequential)) binders
-          netDecls <- concatMapM mkNetDecl binders
-          return (Identifier (Id.unsafeFromCoreId result) Nothing, netDecls ++ ds0 ++ ds1)
-        _ -> error "internal error"
-    _ -> case substTm "collectBindIO2" subst e of
-      Let {} -> error "internal error"
-      (collectArgs -> (Prim p,args))
-        | primName p == "Clash.Explicit.SimIO.bindSimIO#" -> do
-            (expr,ds1) <- collectBindIO dst (lefts args)
-            return (expr, ds0 ++ ds1)
-      eS -> do
-        (expr,ds1) <- mkExpr False Sequential dst eS
-        return (expr, ds0 ++ ds1)
+-- | Collect the sequential declarations for 'fmapSimIO#' and 'apSimIO#'
+collectAppIO :: NetlistId -> Term -> NetlistMonad (Expr,[Declaration])
+collectAppIO dst = go []
  where
-  collectAction tcm = case splitNormalized tcm m of
-    Right (args,bs0,res) -> do
-      let bs = inverseTopSortLetBindings bs0
-      let is0 = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet m)
-      normE <- mkUniqueNormalized is0 Nothing (args,(x,m):bs,res)
-      case normE of
-        (_,_,[],_,[],binders@(b:_),Just result) -> do
-          let binders1 = drop 1 binders ++ [(fst b, C.Var result)]
-          ds1 <- concatMapM (uncurry (mkDeclarations' Sequential)) binders1
-          netDecls <- concatMapM mkNetDecl binders
-          return (netDecls ++ ds1,extendIdSubst (mkSubst eInScopeSet) x (Var (fst b)))
-        _ -> error "internal error"
-    _ -> do
-      ([x'],s) <- mkUnique (mkSubst eInScopeSet) [x]
-      netDecls <- concatMapM mkNetDecl [(x',m)]
-      ds1 <- mkDeclarations' Sequential x' m
-      return (netDecls ++ ds1,s)
+  go actions e = case collectArgs e of
+    (Prim p, lefts -> args)
+      | primName p == "Clash.Explicit.SimIO.fmapSimIO#"
+      , (fun:action:_) <- args
+      -> applyToResults dst fun (action:actions)
+      | primName p == "Clash.Explicit.SimIO.apSimIO#"
+      , (e1:action:_) <- args
+      -> go (action:actions) e1
+      | primName p == "Clash.Explicit.SimIO.pureSimIO#"
+      , (fun:_) <- args
+      -> applyToResults dst fun actions
+    _ -> error ("internal error:\n" ++ showPpr e)
 
-  eInScopeSet = mkInScopeSet (Lens.foldMapOf freeIds unitVarSet e)
+-- | Apply a function to the results of a list of actions. Every result is bound
+-- to a variable, such that all actions are executed once and in order, no matter
+-- how the function uses its arguments.
+applyToResults :: NetlistId -> Term -> [Term] -> NetlistMonad (Expr,[Declaration])
+applyToResults dst fun actions = do
+  tcm <- Lens.view tcCache
+  let
+    results = map (unSimIO tcm) actions
+    is0 = mkInScopeSet (Lens.foldMapOf (traverse . freeIds) unitVarSet (fun:actions))
+    (is1,vars) = mapAccumL (newVar tcm) is0 (zip (names fun) results)
+    body = apply tcm is1 (deShadowTerm is1 fun) (map C.Var vars)
+  mkExpr False Sequential dst (foldr Let body (zipWith NonRec vars results))
+ where
+  names (Lam x e) = varName x : names e
+  names _ = repeat (mkUnsafeSystemName "c$res" 0)
 
-collectBindIO _ es = error ("internal error:\n" ++ showPpr es)
+  newVar tcm is (nm,e) =
+    let v = uniqAway is (mkLocalId (inferCoreTypeOf tcm e) nm)
+    in  (extendInScopeSet is v, v)
 
--- | Collect the sequential declarations for 'appIO'
-collectAppIO :: NetlistId -> [Term] -> [Term] -> NetlistMonad (Expr,[Declaration])
-collectAppIO dst (fun1:arg1:_) rest = case collectArgs fun1 of
-  (Prim (PrimInfo "Clash.Explicit.SimIO.fmapSimIO#" _ _ _ _),(lefts -> (fun0:arg0:_))) -> do
-    tcm <- Lens.view tcCache
-    let argN = map (Left . unSimIO tcm) (arg0:arg1:rest)
-    mkExpr False Sequential dst (mkApps fun0 argN)
-  (Prim (PrimInfo "Clash.Explicit.SimIO.apSimIO#" _ _ _ _),(lefts -> args)) -> do
-    collectAppIO dst args (arg1:rest)
-  _ -> error ("internal error:\n" ++ showPpr (fun1:arg1:rest))
-
-
-collectAppIO _ es _ = error ("internal error:\n" ++ showPpr es)
+  apply tcm is (Lam x e) (v:vs)
+    -- 'separateArguments' split the argument of the function, but not the result
+    -- of the action
+    | parts@(_:_:_) <- evalState (splitShouldSplitTerm tcm is v) (0 :: Unique)
+    = apply tcm is (Lam x e) (parts ++ vs)
+    | otherwise
+    = apply tcm is (substTm "applyToResults" (extendIdSubst (mkSubst is) x v) e) vs
+  apply tcm is (Let binds e) vs = Let binds (apply tcm is e vs)
+  apply _ _ e vs = mkApps e (map Left vs)
 
 -- | Unwrap the new-type wrapper for things of type SimIO, this is needed to
 -- allow applications of the `State# World` token to the underlying IO type.
@@ -1140,85 +1112,18 @@ mkFunInput parentName declType resId e =
                         Left ( bbKind, bbOutputUsage, bbLibrary, bbImports
                              , bbIncludes, pName, template)
             Data dc -> do
-              let eTy = inferCoreTypeOf tcm e
-                  (_,resTy) = splitFunTys tcm eTy
-
-              resHTyM0 <- coreTypeToHWTypeM resTy
-              let resHTyM1 = (\fHwty -> (stripFiltered fHwty, flattenFiltered fHwty)) <$> resHTyM0
-
-              case resHTyM1 of
-                -- Special case where coreTypeToHWTypeM determined a type to
-                -- be completely transparent.
-                Just (_resHTy, [areVoids@(countEq False -> 1)]) -> do
-                  let nonVoidArgI = fromJust (elemIndex False areVoids)
-                  let arg = Id.unsafeMake (TextS.concat ["~ARG[", showt nonVoidArgI, "]"])
-                  let assign = Assignment (Id.unsafeMake "~RESULT") assignTy (Identifier arg Nothing)
-                  return (Right ((Id.unsafeMake "", tickDecls ++ [assign]), assignTy))
-
-                -- Because we filter void constructs, the argument indices and
-                -- the field indices don't necessarily correspond anymore. We
-                -- use the result of coreTypeToHWTypeM to figure out what the
-                -- original indices are. Please see the documentation in
-                -- Clash.Netlist.Util.mkADT for more information.
-                Just (resHTy@(SP _ _), areVoids0) -> do
-                  let
-                      dcI       = dcTag dc - 1
-                      areVoids1 = indexNote ($(curLoc) ++ "No areVoids with index: " ++ show dcI) areVoids0 dcI
-                      mkArg i   = Id.unsafeMake ("~ARG[" <> showt i <> "]")
-                      dcInps    = [Identifier (mkArg x) Nothing | x <- originalIndices areVoids1]
-                      dcApp     = DataCon resHTy (DC (resHTy,dcI)) dcInps
-                      dcAss     = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- CustomSP the same as SP, but with a user-defined bit
-                -- level representation
-                Just (resHTy@(CustomSP {}), areVoids0) -> do
-                  let
-                      dcI       = dcTag dc - 1
-                      areVoids1 = indexNote ($(curLoc) ++ "No areVoids with index: " ++ show dcI) areVoids0 dcI
-                      mkArg i   = Id.unsafeMake ("~ARG[" <> showt i <> "]")
-                      dcInps    = [Identifier (mkArg x) Nothing | x <- originalIndices areVoids1]
-                      dcApp     = DataCon resHTy (DC (resHTy,dcI)) dcInps
-                      dcAss     = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- Like SP, we have to retrieve the index BEFORE filtering voids
-                Just (resHTy@(Product _ _ _), areVoids1:_) -> do
-                  let mkArg i    = Id.unsafeMake ("~ARG[" <> showt i <> "]")
-                      dcInps    = [ Identifier (mkArg x) Nothing | x <- originalIndices areVoids1]
-                      dcApp     = DataCon resHTy (DC (resHTy,0)) dcInps
-                      dcAss     = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- Vectors never have defined areVoids (or all set to False), as
-                -- it would be converted to Void otherwise. We can therefore
-                -- safely ignore it:
-                Just (resHTy@(Vector _ _), _areVoids) -> do
-                  let mkArg i = Id.unsafeMake ("~ARG[" <> showt i <> "]")
-                      dcInps = [ Identifier (mkArg x) Nothing | x <- [(1::Int)..2] ]
-                      dcApp  = DataCon resHTy (DC (resHTy,1)) dcInps
-                      dcAss  = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- Sum types OR a Sum type after filtering empty types:
-                Just (resHTy@(Sum _ _), _areVoids) -> do
-                  let dcI   = dcTag dc - 1
-                      dcApp = DataCon resHTy (DC (resHTy,dcI)) []
-                      dcAss = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                -- Same as Sum, but with user defined bit level representation
-                Just (resHTy@(CustomSum {}), _areVoids) -> do
-                  let dcI   = dcTag dc - 1
-                      dcApp = DataCon resHTy (DC (resHTy,dcI)) []
-                      dcAss = Assignment (Id.unsafeMake "~RESULT") assignTy dcApp
-                  return (Right ((Id.unsafeMake "",tickDecls ++ [dcAss]), assignTy))
-
-                Just (Void {}, _areVoids) ->
-                  return (error $ $(curLoc) ++ "Encountered Void in mkFunInput."
-                                            ++ " This is a bug in Clash.")
-
-                _ -> error $ $(curLoc) ++ "Cannot make function input for: " ++ showPpr e
+              let dcTy = inferCoreTypeOf tcm (mkTyApps appE (rights args))
+                  (argTys, resTy) = splitFunTys tcm dcTy
+                  mkArg i ty =
+                    let nm = "~ARG[" <> showt i <> "]"
+                     in C.Var (mkLocalId ty (mkUnsafeSystemName nm 0))
+              resHTy <- unsafeCoreTypeToHWTypeM' $(curLoc) resTy
+              (dcExpr, dcDecls) <-
+                mkDcApplication declType [resHTy]
+                  (NetlistId (Id.unsafeMake "~RESULT") resTy) dc
+                  (zipWith mkArg [(0 :: Int)..] argTys)
+              let dcAss = Assignment (Id.unsafeMake "~RESULT") assignTy dcExpr
+              return (Right ((Id.unsafeMake "", tickDecls ++ dcDecls ++ [dcAss]), assignTy))
             -- A local variable can share its unique with a global binder, so
             -- check it's a global before looking it up by its unique
             C.Var fun | isGlobalId fun -> do
@@ -1278,7 +1183,7 @@ mkFunInput parentName declType resId e =
     Left (TDecl,outputUsage,libs,imps,inc,_,templ') -> do
       (l',templDecl)
         <- onBlackBox
-            (fmap (first BBTemplate) . setSym bbCtx)
+            (fmap (first BBTemplate) . setSym declType bbCtx)
             (\bbName bbHash bbFunc -> pure $ (BBFunction bbName bbHash bbFunc, []))
             templ'
       return ((Left l',outputUsage,libs,imps,inc,bbCtx),dcls ++ templDecl)

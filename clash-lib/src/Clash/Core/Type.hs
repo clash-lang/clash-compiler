@@ -218,8 +218,9 @@ tyView tOrig = case tOrig of
   go args (AppTy ty1 ty2) = go (ty2:args) ty1
   go args t1              = (t1,args)
 
--- | A view on types in which newtypes are transparent, the Signal type is
--- transparent, and type functions are evaluated to WHNF (when possible).
+-- | A view on types in which newtypes are transparent, the Signal type and
+-- synthesis attributes are transparent, and type functions are evaluated to WHNF
+-- (when possible).
 --
 -- Strips away ALL layers. If no layers are found it returns the given type.
 coreView :: TyConMap -> Type -> Type
@@ -228,8 +229,9 @@ coreView tcm ty =
     Nothing  -> ty
     Just ty' -> coreView tcm ty'
 
--- | A view on types in which newtypes are transparent, the Signal type is
--- transparent, and type functions are evaluated to WHNF (when possible).
+-- | A view on types in which newtypes are transparent, the Signal type and
+-- synthesis attributes are transparent, and type functions are evaluated to WHNF
+-- (when possible).
 --
 -- Only strips away one "layer".
 coreView1 :: TyConMap -> Type -> Maybe Type
@@ -249,7 +251,7 @@ coreView1 tcMap ty = case tyView ty of
          AlgTyCon {algTcRhs = (NewTyCon _ nt)}
            -> newTyConInstRhs nt args
          _ -> reduceTypeFamily tcMap ty
-  OtherType (AnnType _ ty') -> coreView1 tcMap ty'
+  OtherType (AnnType _ ty') -> Just ty'
   _ -> Nothing
 
 -- | Instantiate and Apply the RHS/Original of a NewType with the given

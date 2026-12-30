@@ -1,0 +1,20 @@
+- Primitive:
+    name: ["GHC.Num.BigNat.bigNatCompare", "GHC.Internal.Bignum.BigNat.bigNatCompare"]
+    comment: Evaluated by a rule of the evaluator, instead of by its definition
+    primType: Function
+    workInfo: Never
+- Primitive:
+    name: ["GHC.Num.BigNat.bigNatClearBit#", "GHC.Internal.Bignum.BigNat.bigNatClearBit#"]
+    comment: Evaluated by a rule of the evaluator, instead of by its definition
+    primType: Function
+    workInfo: Never
+- Primitive:
+    name: ["GHC.Num.BigNat.bigNatComplementBit#", "GHC.Internal.Bignum.BigNat.bigNatComplementBit#"]
+    comment: Evaluated by a rule of the evaluator, instead of by its definition
+    primType: Function
+    workInfo: Never
+- Primitive:
+    name: ["GHC.Num.BigNat.bigNatFromWord#", "GHC.Internal.Bignum.BigNat.bigNatFromWord#"]
+    comment: Evaluated by a rule of the evaluator, instead of by its definition
+    primType: Function
+    workInfo: Never

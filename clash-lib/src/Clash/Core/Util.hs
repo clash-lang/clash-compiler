@@ -20,6 +20,7 @@ module Clash.Core.Util where
 
 import Control.Exception.Base (patError)
 import GHC.Prim.Panic (absentError)
+import Control.Monad.Extra                     (concatMapM)
 import Control.Monad.Trans.Except              (Except, throwE, runExcept)
 import Data.Bifunctor                          (first, second)
 import qualified Data.HashSet                  as HashSet
@@ -399,6 +400,25 @@ isSignalType tcm ty = go HashSet.empty ty
 
     go _ _ = False
 
+-- | Determines whether a type contains a function, as a type argument or as a
+-- field of one of its constructors. Filling in the type variables doesn't make
+-- such a type representable. A function that is only a phantom type argument,
+-- as in @Proxy (a -> b)@, counts too.
+hasFunction :: TyConMap -> Type -> Bool
+hasFunction tcm = go HashSet.empty
+ where
+  go seen ty = case tyView ty of
+    FunTy _ _ -> True
+    TyConApp tcNm args ->
+      any (go seen) args ||
+      -- Do not follow recursive types
+      (not (tcNm `HashSet.member` seen) &&
+       any (go (HashSet.insert tcNm seen)) (fieldTypes tcNm))
+    OtherType _ -> isPolyFunTy ty
+
+  fieldTypes tcNm =
+    concatMap dcArgTys (maybe [] tyConDataCons (UniqMap.lookup tcNm tcm))
+
 -- | Determines whether given type is an (alias of en) Enable line.
 isEnable
   :: TyConMap
@@ -421,6 +441,22 @@ isClockOrReset _ (tyView -> TyConApp tcNm _) = case nameOcc tcNm of
   "Clash.Signal.Internal.Reset" -> True
   _ -> False
 isClockOrReset _ _ = False
+
+-- | Determines whether a type is, or can contain, a Clock or Reset line
+containsClockOrReset
+  :: TyConMap
+  -> Type
+  -> Bool
+containsClockOrReset tcm = \ty -> go HashSet.empty [ty]
+ where
+  go _ [] = False
+  go tcSeen (ty:tys)
+    | isClockOrReset tcm ty = True
+    | TyConApp tc args <- tyView ty =
+        let dcs = maybe [] tyConDataCons (UniqMap.lookup tc tcm)
+            fieldTys = if tc `HashSet.member` tcSeen then [] else concatMap dcArgTys dcs
+        in  go (HashSet.insert tc tcSeen) (args ++ fieldTys ++ tys)
+    | otherwise = go tcSeen tys
 
 tyNatSize :: TyConMap
           -> Type
@@ -615,9 +651,8 @@ shouldSplit
   -- >      , [Int, (Clock, Bool)])
   --
   -- An outer loop is required to subsequently split the /(Clock, Bool)/ tuple.
-shouldSplit tcm (tyView ->  TyConApp (nameOcc -> "Clash.Explicit.SimIO.SimIO") [tyArg]) =
-  -- We also look through `SimIO` to find things like Files
-  shouldSplit tcm tyArg
+-- Splitting a product with synthesis attributes would silently drop them
+shouldSplit _ (AnnType {}) = Nothing
 shouldSplit tcm ty = shouldSplit0 tcm (tyView (coreView tcm ty))
 
 -- | Worker of 'shouldSplit', works on 'TypeView' instead of 'Type'
@@ -632,7 +667,7 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
   , let dcArgsLen = length dcArgs
   , dcArgsLen > 1
   , let dcArgVs = map (tyView . coreView tcm) dcArgs
-  = if any shouldSplitTy dcArgVs && not (isHidden tcNm tyArgs) then
+  = if any (shouldSplitTy tcm) dcArgVs && not (isHidden tcNm tyArgs) then
       Just ( mkApps (Data dc) . (map Right tyArgs ++) . map Left
            , Projections
              (\is0 subj -> mapM (mkSelectorCase ($(curLoc) ++ "splitArg") is0 tcm subj 1)
@@ -647,7 +682,7 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
   , n > 1
   , Just tc <- UniqMap.lookup tcNm tcm
   , [nil,cons] <- tyConDataCons tc
-  = if shouldSplitTy (tyView (coreView tcm argTy)) then
+  = if shouldSplitTy tcm (tyView (coreView tcm argTy)) then
       Just ( mkVec nil cons argTy n
            , Projections (\is0 subj -> mapM (mkVecSelector is0 subj) [0..n-1])
            , replicate (fromInteger n) argTy)
@@ -668,9 +703,6 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
   mkVecSelector is0 subj !n = do
     subj1 <- mkSelectorCase ($(curLoc) ++ "mkVecSelector") is0 tcm subj 2 2
     mkVecSelector is0 subj1 (n-1)
-
-  shouldSplitTy :: TypeView -> Bool
-  shouldSplitTy ty = isJust (shouldSplit0 tcm ty) || splitTy ty
 
   -- Hidden constructs (HiddenClock, HiddenReset, ..) don't need to be split
   -- because KnownDomain will be filtered anyway during netlist generation due
@@ -694,23 +726,49 @@ shouldSplit0 tcm (TyConApp tcNm tyArgs)
     && nameOcc a2Nm == "Clash.Signal.Internal.KnownDomain"
   isHidden _ _ = False
 
-  splitTy (TyConApp tcNm0 _)
-    = nameOcc tcNm0 `elem` [ "Clash.Signal.Internal.Clock"
-                           , "Clash.Signal.Internal.ClockN"
-                           , "Clash.Signal.Internal.Reset"
-                           , "Clash.Signal.Internal.Enable"
-                           -- iverilog doesn't like it when we put file handles
-                           -- in a bitvector, so we need to make sure Clash
-                           -- splits them off
-                           , "Clash.Explicit.SimIO.File"
-                           -- Handle moved to 'GHC.Internal.IO.Handle.Types' on
-                           -- GHC >= 9.14.
-                           , "GHC.IO.Handle.Types.Handle"
-                           , "GHC.Internal.IO.Handle.Types.Handle"
-                           ]
-  splitTy _ = False
-
 shouldSplit0 _ _ = Nothing
+
+-- | Whether values of a type can't be part of a product or a vector, or have a
+-- part for which that is the case. See 'shouldSplit'.
+shouldSplitTy :: TyConMap -> TypeView -> Bool
+shouldSplitTy tcm ty = isJust (shouldSplit0 tcm ty) || splitTy ty
+
+-- | Whether values of a type can't be part of a product or a vector
+splitTy :: TypeView -> Bool
+splitTy (TyConApp tcNm0 _)
+  = nameOcc tcNm0 `elem` [ "Clash.Signal.Internal.Clock"
+                         , "Clash.Signal.Internal.ClockN"
+                         , "Clash.Signal.Internal.Reset"
+                         , "Clash.Signal.Internal.Enable"
+                         -- iverilog doesn't like it when we put file handles
+                         -- in a bitvector, so we need to make sure Clash
+                         -- splits them off
+                         , "Clash.Explicit.SimIO.File"
+                         -- Handle moved to 'GHC.Internal.IO.Handle.Types' on
+                         -- GHC >= 9.14.
+                         , "GHC.IO.Handle.Types.Handle"
+                         , "GHC.Internal.IO.Handle.Types.Handle"
+                         -- Projecting a 'Reg' out of a product would copy the
+                         -- register, writes would then only reach the copy
+                         , "Clash.Explicit.SimIO.Reg"
+                         ]
+splitTy _ = False
+
+-- | Whether a value of a type can contain a @Reg@. An action can't: it may create
+-- one.
+hasReg :: TyConMap -> Type -> Bool
+hasReg tcm = go []
+ where
+  go seen ty = case tyView (coreView tcm ty) of
+    TyConApp tcNm tys
+      | nameOcc tcNm == "Clash.Explicit.SimIO.SimIO" -> False
+      | nameOcc tcNm == "Clash.Explicit.SimIO.Reg" -> True
+      | any (go seen) tys -> True
+      -- Don't look at the fields of a recursive type more than once
+      | tcNm `notElem` seen
+      , Just tc <- UniqMap.lookup tcNm tcm
+      -> any (go (tcNm:seen)) (concatMap (`substArgTys` tys) (tyConDataCons tc))
+    _ -> False
 
 -- | Potentially split apart a list of function argument types. e.g. given:
 --
@@ -734,6 +792,15 @@ splitShouldSplit tcm = foldr go []
   go ty rest = case shouldSplit tcm ty of
     Just (_,_,tys) -> splitShouldSplit tcm tys ++ rest
     Nothing        -> ty : rest
+
+-- | Take a value of a type that 'shouldSplit' apart, in the same order as
+-- 'splitShouldSplit'
+splitShouldSplitTerm :: MonadUnique m => TyConMap -> InScopeSet -> Term -> m [Term]
+splitShouldSplitTerm tcm is0 = go
+ where
+  go tm = case shouldSplit tcm (inferCoreTypeOf tcm tm) of
+    Just (_, Projections projections, _) -> concatMapM go =<< projections is0 tm
+    Nothing -> pure [tm]
 
 -- | Strip implicit parameter wrappers (IP)
 stripIP :: Type -> Type

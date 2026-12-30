@@ -238,6 +238,9 @@ verifyBlackBoxContext bbCtx (N.BBTemplate t) =
                 map
                   (verifyBlackBoxContext bbCtx . N.BBTemplate)
                   (concatTups l')
+        -- An argument of an enclosing function, see 'renderTag'
+        ArgGen k _ | k /= bbLevel bbCtx ->
+          Nothing
         _ ->
           case inputHole e of
             Nothing ->
@@ -262,10 +265,12 @@ extractLiterals = map (\case (e,_,_) -> e)
 setSym
   :: forall m
    . Id.IdentifierSetMonad m
-  => BlackBoxContext
+  => N.DeclarationType
+  -- ^ Should the returned declarations be concurrent or sequential?
+  -> BlackBoxContext
   -> BlackBoxTemplate
   -> m (BlackBoxTemplate,[N.Declaration])
-setSym bbCtx l = do
+setSym declType bbCtx l = do
     (a,(_,_,decls)) <- runStateT (mapM setSym' l) (IntMap.empty,HashMap.empty,IntMap.empty)
     return (a,concatMap snd (IntMap.elems decls))
   where
@@ -291,7 +296,7 @@ setSym bbCtx l = do
               let decls = case typeSize hwTy of
                     0 -> []
                     _ -> [N.NetDecl Nothing nm' hwTy
-                         ,N.Assignment nm' N.Cont e' -- TODO De-hardcode Cont
+                         ,N.Assignment nm' (N.declTypeUsage declType) e'
                          ]
               _3 %= (IntMap.insert i (Id.toText nm',decls))
               return (ToVar [Text (Id.toLazyText nm')] i)
@@ -559,7 +564,7 @@ renderElem b (Component (Decl n subN (l:ls))) = do
           N.BBFunction {} ->
             return templ1
           N.BBTemplate templ2 -> do
-            (templ3, templDecls) <- setSym b' templ2
+            (templ3, templDecls) <- setSym N.Concurrent b' templ2
             case templDecls of
               [] ->
                 return (N.BBTemplate templ3)
@@ -839,7 +844,9 @@ lineToType b [(Typ (Just n))] = let (_,ty,_) = bbInputs b !! n
                                 in  ty
 lineToType b [(TypElem t)]    = case lineToType b [t] of
                                   Vector _ elTy -> elTy
+                                  Void (Just (Vector _ elTy)) -> elTy
                                   MemBlob _ m -> BitVector m
+                                  Void (Just (MemBlob _ m)) -> BitVector m
                                   _ -> error $ $(curLoc) ++ "Element type selection of a non-vector-like type"
 lineToType b [(IndexType (Lit n))] =
   case bbInputs b !! n of
@@ -847,6 +854,17 @@ lineToType b [(IndexType (Lit n))] =
     x -> error $ $(curLoc) ++ "Index type not given a literal: " ++ show x
 
 lineToType _ _ = error $ $(curLoc) ++ "Unexpected type manipulation"
+
+-- | Put parentheses around rendered HDL that starts with a minus sign.
+--
+-- XXX: Backends don't put parentheses around negative literals, so @-~ARG[0]@
+--      could end up as @--8'sd5@: a syntax error in (System)Verilog. Looking at
+--      the rendered text is a hack, we probably need a more principled way to
+--      render arguments.
+parenNegative :: Text -> Text
+parenNegative rendered
+  | "-" `Text.isPrefixOf` rendered = "(" <> rendered <> ")"
+  | otherwise = rendered
 
 -- | Give a context and a tagged hole (of a template), returns part of the
 -- context that matches the tag of the hole.
@@ -859,16 +877,16 @@ renderTag b (Result)    = do
   fmap renderOneLine . getAp . expr False . fst $ bbResult "~RESULT" b
 renderTag b (Arg n)  = do
   let (e,_,_) = bbInputs b !! n
-  renderOneLine <$> getAp (expr True e)
+  parenNegative . renderOneLine <$> getAp (expr True e)
 
 renderTag b (Const n)  = do
   let (e,_,_) = bbInputs b !! n
-  renderOneLine <$> getAp (expr False e)
+  parenNegative . renderOneLine <$> getAp (expr False e)
 
 renderTag b t@(ArgGen k n)
   | k == bbLevel b
   , let (e,_,_) = bbInputs b !! n
-  = renderOneLine <$> getAp (expr False e)
+  = parenNegative . renderOneLine <$> getAp (expr False e)
   | otherwise
   = getAp (prettyElem t)
 
@@ -1356,7 +1374,9 @@ usedVariables (BlackBoxE _ _ _ _ t bb _) = nub (sList ++ sList')
     matchVar _                  = Nothing
 
     t'     = onBlackBox id (\_ _ _ -> []) t
-    usedIs = mapMaybe (indexMaybe (bbInputs bb)) (concatMap (walkElement matchArg) t')
+    usedIs = mapMaybe (indexMaybe (bbInputs bb)) $ case t of
+      N.BBTemplate {} -> concatMap (walkElement matchArg) t'
+      N.BBFunction {} -> getUsedArguments t
     sList  = concatMap (\(e,_,_) -> usedVariables e) usedIs
     sList' = concatMap (walkElement matchVar) t'
 

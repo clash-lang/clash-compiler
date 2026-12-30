@@ -54,7 +54,7 @@
     name: Clash.Sized.Vector.++
     kind: Expression
     type: '(++) :: Vec n a -> Vec m a -> Vec (n + m) a'
-    template: '{~ARG[0],~ARG[1]}'
+    template: ~IF~SIZE[~TYP[0]]~THEN~IF~SIZE[~TYP[1]]~THEN{~ARG[0],~ARG[1]}~ELSE~ARG[0]~FI~ELSE~ARG[1]~FI
     workInfo: Never
 - BlackBox:
     name: Clash.Sized.Vector.concat
@@ -223,7 +223,7 @@
       genvar ~GENSYM[i][0];
       ~GENERATE
       for (~SYM[0]=0;~SYM[0]<~LENGTH[~TYPO];~SYM[0]=~SYM[0]+1) begin : ~GENSYM[vector_replace][1]
-        assign ~RESULT[(~MAXINDEX[~TYPO]-~SYM[0])*~SIZE[~TYP[3]]+:~SIZE[~TYP[3]]] = ~ARG[2] == ~SYM[0] ? ~ARG[3] : ~VAR[vec][1][(~MAXINDEX[~TYPO]-~SYM[0])*~SIZE[~TYP[3]]+:~SIZE[~TYP[3]]];
+        assign ~RESULT[(~MAXINDEX[~TYPO]-~SYM[0])*~SIZE[~TYP[3]]+:~SIZE[~TYP[3]]] = ~VAR[index][2] == ~SYM[0] ? ~VAR[value][3] : ~VAR[vec][1][(~MAXINDEX[~TYPO]-~SYM[0])*~SIZE[~TYP[3]]+:~SIZE[~TYP[3]]];
       end
       ~ENDGENERATE
       // vector replace end

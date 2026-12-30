@@ -39,12 +39,13 @@ module Clash.Normalize.Transformations.Inline
   , inlineSmallWorker
   , inlineWorkFree
   , inlineWorkFreeWorker
+  , nameArgsAfterAliases
   ) where
 
 import qualified Control.Lens as Lens
 import qualified Control.Monad as Monad
 import Control.Monad ((>=>))
-import Control.Monad.Extra (anyM)
+import Control.Monad.Extra (andM, anyM, orM)
 import Control.Monad.Trans.Maybe (MaybeT(..))
 import Control.Monad.Writer (lift,listen)
 import Data.Default (Default(..))
@@ -72,13 +73,14 @@ import Clash.Core.Pretty (PrettyOptions(..), showPpr, showPpr')
 import Clash.Core.Subst
 import qualified Clash.Core.Term as Term
 import Clash.Core.Term
-  ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..)
-  , bindView, collectArgs, collectArgsTicks, collectTicks, mkApps , mkTicks
+  ( Bind, CoreContext(..), Pat(..), PrimInfo(..), Term(..), WorkInfo(..), bindToList
+  , bindView, collectArgs, collectArgsTicks, collectBndrs, collectTicks, mkApps, mkTicks
   , stripTicks)
 import Clash.Core.TermInfo (isLocalVar, termSizeSmallerThan)
 import Clash.Core.Type
   (TypeView(..), isClassTy, isPolyFunCoreTy, tyView)
-import Clash.Core.Util (isSignalType, primUCo, renameIds)
+import Clash.Core.Util
+  (hasFunction, hasReg, isSignalType, primUCo, renameIds)
 import Clash.Core.Var (Id, Var(..), isGlobalId, isLocalId)
 import Clash.Core.VarEnv
   ( InScopeSet, VarEnv, VarSet, elemUniqInScopeSet, elemVarEnv, elemVarSet
@@ -87,6 +89,7 @@ import Clash.Core.VarEnv
   , notElemVarSet, nullVarEnv, unionVarEnv, unionVarEnvWith, unitVarSet)
 import Clash.Debug (trace)
 import Clash.Driver.Types (Binding(..))
+import Clash.Driver.Warning (warnAboutM)
 import Clash.Primitives.Types
   (CompiledPrimMap, Primitive(..), TemplateKind(..))
 import Clash.Rewrite.Combinators (allR)
@@ -96,11 +99,11 @@ import Clash.Rewrite.StrategyDSL
 import Clash.Rewrite.Types
   ( TransformContext(..), bindings, curFun, tcCache, topEntities
   , inlineConstantLimit, inlineFunctionLimit, inlineLimit
-  , inlineWFCacheLimit, primitives)
+  , inlineWFCacheLimit, primitives, workFreeBinders)
 import Clash.Rewrite.Util
-  ( changed, inlineBinders, inlineOrLiftBinders, isJoinPointIn
-  , isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
-import Clash.Rewrite.WorkFree (isWorkFreeIsh)
+  ( changed, evalPrim, inlineBinders, inlineBindersWith, inlineOrLiftBinders
+  , isJoinPointIn, isUntranslatable, isUntranslatableType, isVoidWrapper, zoomExtra)
+import Clash.Rewrite.WorkFree (isWorkFree, isWorkFreeIsh)
 import Clash.Normalize.Types (NormRewrite, NormalizeSession)
 import Clash.Normalize.Util
   ( addNewInline, alreadyInlined, isRecursiveBndr, mkInlineTick
@@ -108,6 +111,7 @@ import Clash.Normalize.Util
 import Clash.Unique (Unique)
 import Clash.Util (curLoc)
 import qualified Clash.Util.Interpolate as I
+import Clash.Warning (ClashWarning(WarnInlineLimit))
 
 {- [Note] join points and void wrappers
 Join points are functions that only occur in tail-call positions within an
@@ -144,17 +148,39 @@ bindConstantVarWorker
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
 bindConstantVarWorker ctx node bind body
   | Term.Rec xes <- bind
-  , renames <- userAliasRenames xes
+  , renames <- userAliasRenames (map fst xes) xes
   , not (nullVarEnv renames)
   = do
     -- See 'userAliasRenames'
     let node1 = renameIds renames node
     case node1 of
-      Let bind1 body1 -> changed =<< inlineBinders test ctx node1 bind1 body1
+      Let bind1 body1 -> changed =<< inlineConstants node1 bind1 body1
       _ -> error "bindConstantVar: renaming changed the shape of a let-expression"
   | otherwise
-  = inlineBinders test ctx node bind body
+  = inlineConstants node bind body
   where
+    inlineConstants node0 bind0 body0 =
+      inlineBindersWith (evalConstant uses) test ctx node0 bind0 body0
+     where
+      uses = List.foldl' (unionVarEnvWith (+)) (countFreeOccurances body0)
+               (map (countFreeOccurances . snd) (bindToList bind0))
+
+    -- Evaluate a constant before copying it to more than one place. Otherwise,
+    -- a chain of constants that use the previous one twice grows exponentially.
+    -- A constant that is used once is left to 'reduceConst', as it might be in
+    -- a branch that gets dropped.
+    evalConstant uses (i, e)
+      | Maybe.fromMaybe 0 (lookupVarEnv i uses) > 1 = evalPrims e
+      | otherwise = return e
+
+    evalPrims e
+      | (Prim _, _:_) <- collectArgs e = evalPrim ctx e
+      | otherwise = case e of
+          App f x -> App <$> evalPrims f <*> evalPrims x
+          TyApp f ty -> (`TyApp` ty) <$> evalPrims f
+          Tick t e1 -> Tick t <$> evalPrims e1
+          _ -> return e
+
     TransformContext _ ctxFrames = ctx
     -- Variables bound by let-expressions enclosing this one
     enclosingLetBound = mkVarSet $ concat
@@ -211,11 +237,15 @@ bindConstantVarWorker ctx node bind body
 -- >   dSCL = register# ...
 -- > in ...
 --
--- We only rename variables bound in the same let-expression, as those are the
--- only binding sites we can see. When a variable has multiple user-named
--- aliases, the first one determines its name.
-userAliasRenames :: [(Id, Term)] -> VarEnv Id
-userAliasRenames xes =
+-- When a variable has multiple user-named aliases, the first one determines its
+-- name.
+userAliasRenames ::
+  -- | Variables that can be renamed, because we can see their binding sites
+  [Id] ->
+  -- | Let-bindings to look for aliases in
+  [(Id, Term)] ->
+  VarEnv Id
+userAliasRenames renamable xes =
   -- 'foldr', so that the first alias is inserted last and wins
   List.foldr (uncurry extendVarEnv) emptyVarEnv
   [ (v, v {varName = (varName v) {nameOcc = nameOcc (varName u), nameSort = User}})
@@ -223,10 +253,22 @@ userAliasRenames xes =
   , u /= v
   , nameSort (varName u) == User
   , nameSort (varName v) /= User
-  , v `elemVarSet` bound
+  , v `elemVarSet` renamableSet
   ]
  where
-  bound = mkVarSet (map fst xes)
+  renamableSet = mkVarSet renamable
+
+-- | Give arguments of a function with a name made up by the compiler the name of
+-- their user-named alias, see 'userAliasRenames'.
+nameArgsAfterAliases :: NormRewrite
+nameArgsAfterAliases _ e
+  | (binders, Let bind _) <- collectBndrs e
+  , renames <- userAliasRenames (lefts binders) (bindToList bind)
+  , not (nullVarEnv renames)
+  = changed (renameIds renames e)
+  | otherwise
+  = return e
+{-# SCC nameArgsAfterAliases #-}
 
 -- | Mark to track progress of 'reduceBindersCleanup'
 data Mark = Temp | Done | Rec
@@ -641,7 +683,7 @@ inlineNonRepWorker e@(Case scrut altsTy alts)
   | (Var f, args,ticks) <- collectArgsTicks scrut
   , isGlobalId f
   = do
-    (cf,_)    <- Lens.use curFun
+    (cf,sp)   <- Lens.use curFun
     isInlined <- zoomExtra (alreadyInlined f cf)
     limit     <- Lens.view inlineLimit
     tcm       <- Lens.view tcCache
@@ -651,14 +693,15 @@ inlineNonRepWorker e@(Case scrut altsTy alts)
       -- Constraint dictionary inlining always terminates, so we ignore the
       -- usual inline safeguards.
       notClassTy = not (isClassTy tcm scrutTy)
-      overLimit = notClassTy && (Maybe.fromMaybe 0 isInlined) > limit
-
+      count = Maybe.fromMaybe 0 isInlined
+      overLimit = notClassTy && count > limit
 
     bodyMaybe   <- lookupVarEnv f <$> Lens.use bindings
     nonRepScrut <- isUntranslatableType False scrutTy
     case (nonRepScrut, bodyMaybe) of
       (True, Just b) -> do
-        if overLimit then
+        giveUp <- if overLimit then isRecursiveBndr f else pure False
+        if giveUp then
           trace ($(curLoc) ++ [I.i|
             InlineNonRep: #{showPpr (varName f)} already inlined
             #{limit} times in: #{showPpr (varName cf)}. The type of the subject
@@ -672,6 +715,21 @@ inlineNonRepWorker e@(Case scrut altsTy alts)
             Run with '-fclash-inline-limit=N' to increase the inline limit to N.
           |]) (return e)
         else do
+          -- Inlining a function that isn't recursive only goes on forever if it
+          -- calls itself through a recursive data type. But it can take very long
+          -- and duplicate a lot of hardware, so mention the function once.
+          Monad.when (overLimit && count == 10 * limit) $
+            warnAboutM WarnInlineLimit sp [I.i|
+              InlineNonRep: #{showPpr (varName f)} already inlined
+              #{count} times in: #{showPpr (varName cf)}. The type of the subject
+              is:
+
+                #{showPpr' def{displayTypes=True\} scrutTy}
+
+              Function #{showPpr (varName f)} is not recursive, so the inline limit
+              does not apply. Compilation can take very long, and the result can
+              contain a lot of duplicated hardware.
+            |]
           Monad.when notClassTy (zoomExtra (addNewInline f cf))
 
           let scrutBody0 = mkTicks (bindingTerm b) (mkInlineTick f : ticks)
@@ -698,7 +756,18 @@ inlineOrLiftNonRepWorker ctx eLet bind body =
     bodyFreeOccs = countFreeOccurances body
 
     nonRepTest :: (Id, Term) -> NormalizeSession Bool
-    nonRepTest (Id {varType = ty}, _) = isUntranslatableType False ty
+    nonRepTest (Id {varType = ty}, e) = do
+      tcm <- Lens.view tcCache
+      bndrs <- Lens.use bindings
+      andM
+        [ isUntranslatableType False ty
+          -- A type variable that isn't filled in yet makes a type untranslatable
+          -- too. Don't copy any work in that case.
+        , orM
+          [ pure (isClosed ty || hasFunction tcm ty)
+          , isWorkFree workFreeBinders tcm bndrs e
+          ]
+        ]
     nonRepTest _ = return False
 
     inlineTest :: Term -> (Id, Term) -> Bool
@@ -717,7 +786,8 @@ inlineOrLiftNonRepWorker ctx eLet bind body =
         ]
 {-# SCC inlineOrLiftNonRepWorker #-}
 
--- | Inline anything of type `SimIO`: IO actions cannot be shared
+-- | Inline anything of type `SimIO`: IO actions cannot be shared. Also inline
+-- references to values with a register: writes would only reach the copy.
 inlineSimIO :: Transformation
 inlineSimIO = toTransformation "bindSimIO" (onLet 'inlineSimIOWorker)
 
@@ -727,9 +797,21 @@ inlineSimIOWorker
   => TransformContext -> Term -> Bind Term -> Term -> NormalizeSession Term
 inlineSimIOWorker = inlineBinders test
   where
-    test _ (i,_) = case tyView (coreTypeOf i) of
-      TyConApp tc _ -> return $! nameOcc tc == Text.showt ''SimIO.SimIO
-      _ -> return False
+    test e (i,rhs)
+      | isSimIO (coreTypeOf i) = return True
+      | isReference rhs = do
+          tcm <- Lens.view tcCache
+          return $! isSimIO (inferCoreTypeOf tcm e) && hasReg tcm (coreTypeOf i)
+      | otherwise = return False
+
+    isSimIO ty = case tyView ty of
+      TyConApp tc _ -> nameOcc tc == Text.showt ''SimIO.SimIO
+      _ -> False
+
+    isReference e = case stripTicks e of
+      Var _ -> True
+      Case scrut _ [_] -> isReference scrut
+      _ -> False
 {-# SCC inlineSimIOWorker #-}
 
 -- | True when @e@, appearing at context @cc@, is an inner (partial) position

@@ -365,6 +365,16 @@ runClashTest t3105Env = defaultMain
             Can't translate data types with unconstrained existentials|])
           }
         ]
+      , clashTestGroup "Issues"
+        [ runTest "T3648_RecursionOtherConstructor" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Callgraph after normalization contains following recursive components:")
+          }
+        , runTest "T3649_RecursionImplicitParameter" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Callgraph after normalization contains following recursive components:")
+          }
+        ]
       , clashTestGroup "PrimitiveGuards"
         [ runTest "DontTranslate" def{
             hdlTargets=[VHDL]
@@ -388,12 +398,34 @@ runClashTest t3105Env = defaultMain
           , expectClashFail=Just (def, "Couldn't instantiate blackbox for Clash.Signal.Internal.register#")
           }
         ]
+      , clashTestGroup "SimIO"
+        [ runTest "CyclicVector" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Can't generate sequential HDL for variables that are defined in terms of")
+          }
+        , runTest "SelectRegister" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Can't select a register, or a value that contains one, at run time")
+          }
+        , runTest "SelectState" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Can't select a register, or a value that contains one, at run time")
+          }
+        , runTest "SelectSum" def{
+            hdlTargets=[Verilog]
+          , expectClashFail=Just (def, "Can't select a register, or a value that contains one, at run time")
+          }
+        ]
       , clashTestGroup "SynthesisAttributes"
         [ runTest "ProductInArgs" def{
             hdlTargets=[VHDL]
           , expectClashFail=Just (def, "Cannot use attribute annotations on product types of top entities")
           }
         , runTest "ProductInResult" def{
+            hdlTargets=[VHDL]
+          , expectClashFail=Just (def, "Cannot use attribute annotations on product types of top entities")
+          }
+        , runTest "ProductWithClock" def{
             hdlTargets=[VHDL]
           , expectClashFail=Just (def, "Cannot use attribute annotations on product types of top entities")
           }
@@ -498,6 +530,10 @@ runClashTest t3105Env = defaultMain
           hdlTargets=[VHDL]
         , expectClashFail=Just (def, "This binder has a non-representable return type and can't be normalized:")
         }
+      , runTest "RecursiveSpecializations" def{
+          hdlTargets=[VHDL]
+        , expectClashFail=Just (def, "Callgraph after normalization contains following recursive components:")
+        }
 --        Disabled, due to it eating gigabytes of memory:
 --      , runTest "RecursivePoly" def{
 --          hdlTargets=[VHDL]
@@ -516,10 +552,13 @@ runClashTest t3105Env = defaultMain
         [ runTest "AES" def{hdlSim=[]}
         , runTest "BangData" def{hdlSim=[]}
         , runTest "CaseOfErr" def{hdlTargets=[VHDL],hdlSim=[]}
+        , runTest "ConstantInDroppedBranch" def{hdlSim=[]}
         , runTest "Trace" def{hdlSim=[]}
+        , runTest "DerivedEqNonRepresentable" def
         , runTest "DivMod" def{hdlSim=[]}
         , runTest "DivZero" def
         , runTest "LambdaDrop" def{hdlSim=[]}
+        , runTest "LargeConstantArgument" def{hdlSim=[]}
         , runTest "IrrefError" def{hdlSim=[]}
         , outputTest "NameInlining" def
         , runTest "NameInstance" def{hdlSim=[]}
@@ -537,11 +576,13 @@ runClashTest t3105Env = defaultMain
                           , hdlSim = []
                           }
            in runTest "NameOverlap" _opts
+        , runTest "MatchStringLiteral" def
         , runTest "NestedPrimitives" def{hdlSim=[]}
         , runTest "NestedPrimitives2" def{hdlSim=[]}
         , runTest "NORX" def
         , runTest "Parameters" def{hdlTargets=[VHDL]}
         , runTest "RecordSumOfProducts" def{hdlSim=[]}
+        , runTest "RecursionRemovedByInlining" def
         , runTest "Replace" def
         , runTest "TestIndex" def{hdlSim=[]}
         , runTest "Time" def
@@ -618,6 +659,7 @@ runClashTest t3105Env = defaultMain
         , outputTest "MultiResult" def{hdlTargets=[VHDL]}
         , runTest "DSL" def
         , runTest "MultiResult" def
+        , runTest "MultiResultPolymorphic" def
         , runTest "T919" def{hdlSim=[]}
         , runTest "T1524" def
         , runTest "T1786" def{
@@ -625,6 +667,7 @@ runClashTest t3105Env = defaultMain
           , buildTargets=BuildSpecific ["testEnableTB", "testBoolTB"]
           }
         , outputTest "LITrendering" def{hdlTargets=[Verilog]}
+        , runTest "NegativeLiteralArguments" def{hdlTargets=[Verilog, SystemVerilog]}
         , runTest "T2117" def{
             clashFlags=["-fclash-aggressive-x-optimization-blackboxes"]
           , hdlTargets=[VHDL]
@@ -634,6 +677,8 @@ runClashTest t3105Env = defaultMain
         ]
       , clashTestGroup "BoxedFunctions"
         [ runTest "DeadRecursiveBoxed" def{hdlSim=[]}
+        , runTest "MapWithClockTuple" def
+        , runTest "OpaqueNewtypeOfFunction" def
         ]
       , clashTestGroup "CSignal"
         [ runTest "MAC" def{hdlSim=[]}
@@ -672,6 +717,14 @@ runClashTest t3105Env = defaultMain
           [ runTest "ZeroWidth" def{hdlSim=[]}
           ]
         , runTest "T694" def{hdlSim=[],hdlTargets=[VHDL]}
+        ]
+      , clashTestGroup "DEC"
+        [ outputTest "ClockPerAlternative" def{hdlTargets=[Verilog]}
+        , outputTest "PowerOfTwo" def{hdlTargets=[Verilog]}
+        , outputTest "RecursiveLetOnce" def{hdlTargets=[Verilog]}
+        , outputTest "SharedName" def{hdlTargets=[Verilog]}
+        , outputTest "SubjectOutsideMap" def{hdlTargets=[Verilog]}
+        , outputTest "WordAndSizedInt" def{hdlTargets=[Verilog]}
         ]
       , clashTestGroup "DDR"
         [
@@ -746,6 +799,7 @@ runClashTest t3105Env = defaultMain
         , runTest "HeadM" def
         , runTest "MonomorphicTopEntity" def
         , runTest "Record" def
+        , runTest "SolvedTypeIndex" def
         , runTest "Tail" def
         , runTest "TailM" def
         , runTest "TailOfTail" def
@@ -760,6 +814,8 @@ runClashTest t3105Env = defaultMain
         , runTest "TestMap" def
         , runTest "Transpose" def
         , runTest "VecFun" def
+        , runTest "Constructors" def
+        , runTest "CustomProductConstructor" def
       ]
       , clashTestGroup "Issues" $
         [ runTest "T359" def{hdlSim=[]}
@@ -901,6 +957,48 @@ runClashTest t3105Env = defaultMain
         , runTest "T3613" def
         , runTest "T3613b" def
         , runTest "T3613c" def
+        , outputTest "T3617_OppositeOrder" def{hdlTargets=[Verilog]}
+        , runTest "T3622_IntegerBit" def
+        , runTest "T3623_IndexExpression" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "T3624_OperationInWiderExpression" def
+        , runTest "T3625_SignedMinBoundLiteral" def
+        , runTest "T3626_NegateNegativeLiteral" def
+        , runTest "T3627_ExpWidth" def
+        , runTest "T3628_ResizeToSigned1" def
+        , runTest "T3629_ReplaceDuplicatedValue" def
+        , outputTest "T3629_ReplaceDuplicatedValue" def{hdlTargets=[Verilog]}
+        , runTest "T3630_EqZeroWidthElements" def
+        , runTest "T3631_IndexWithIndex1" def
+        , runTest "T3632_NestedMapFreeVariables" def
+        , runTest "T3633ReplaceSensitivityList" def{hdlTargets=[VHDL]}
+        , runTest "T3634_NaturalComparison" def
+        , runTest "T3635_SignedWithUnsignedOperand" def
+        , runTest "T3635_SignedWithUnsignedOperand" def
+            { hdlTargets=[Verilog, SystemVerilog]
+            , clashFlags=["-fclash-force-undefined1"]
+            }
+        , runTest "T3636_EvaluatorShadowedLet" def
+        , runTest "T3637_WorkInCaseAlternatives" def
+        , outputTest "T3637_WorkInCaseAlternatives" def{hdlTargets=[Verilog]}
+        , runTest "T3638_PrimitiveAsArgument" def
+        , outputTest "T3638_PrimitiveAsArgument" def{hdlTargets=[Verilog]}
+        , outputTest "T3640_HiddenStateRegister" def{hdlTargets=[Verilog], hdlSim=[]}
+        , outputTest "T3640_HiddenStateRegisterChain" def{hdlTargets=[Verilog], hdlSim=[]}
+        , outputTest "T3640_HiddenStateRegisterRankN" def{hdlTargets=[Verilog], hdlSim=[]}
+        , runTest "T3641_ConstantChain" def{hdlSim=[]}
+        , runTest "T3642_UnusedUndefinedArgument" def
+        , runTest "T3643_CaseWithoutMatch" def
+        , runTest "T3644_StrictNumberLiteral" def
+        , runTest "T3645_VScanToNil" def
+        , runTest "T3646_VSelectLast" def
+        , runTest "T3647_ManyDefinedConstantSubject" def
+            { clashFlags=["-fclash-aggressive-x-optimization"] }
+        , runTest "T3650_PackUndefinedCall" def
+        , outputTest "T3651_AnnotateRegSpecialize" def{hdlTargets=[Verilog]}
+        , runTest "T3652_AnnotatedDataType" def
+        , runTest "T3653_SumTypePort" def
+        , outputTest "T3654_SharedWithTopEntity" def{hdlTargets=[Verilog]}
+        , runTest "T3655_RecordFieldInFunctionArgument" def
         ] <>
         if compiledWith == Cabal then
           -- This tests fails without environment files present, which are only
@@ -931,7 +1029,9 @@ runClashTest t3105Env = defaultMain
         , outputTest "StructFieldNames" def{hdlTargets=[SystemVerilog]}
         , runTest "ConstructorComments" def{hdlSim=[]}
         , outputTest "ConstructorComments" def
+        , runTest "LongComponentNames" def{hdlSim=[]}
         , outputTest "SpecializeLetPortNames" def{hdlTargets=[Verilog]}
+        , outputTest "PrefixNameCaseOfCase" def{hdlTargets=[Verilog]}
         ]
       , clashTestGroup "Netlist"
           [ clashLibTest "Identity" def
@@ -940,14 +1040,19 @@ runClashTest t3105Env = defaultMain
           , clashLibTest "T1935" def
           , outputTest "HDLContainsLoc" def{hdlSim=[], clashFlags=["-g"]}
           , outputTest "HDLNotContainsLoc" def{hdlSim=[]}
+          , runTest "ClockInTuple" def
+          , outputTest "SeparatedProduct" def{hdlTargets=[Verilog], clashFlags=["-O0"]}
           ]
       , clashTestGroup "Numbers"
-        [ runTest "BitInteger" def
+        [ runTest "BigConstantBits" def
+        , runTest "BigConstantCompare" def
+        , runTest "BitInteger" def
         , runTest "BitReverse" def
         , runTest "BitsTB" def { buildTargets = BuildSpecific [ "bitsTB1"
                                                               , "bitsTB2"
                                                               , "bitsTB3"
                                                               ]}
+        , runTest "BitwiseNatural" def
         ,
           -- vivado segfaults
           runTest "Bounds" def { hdlSim=hdlSim def \\ [Vivado] }
@@ -998,6 +1103,7 @@ runClashTest t3105Env = defaultMain
         , runTest "ShiftRotateNegative" def{hdlTargets=[VHDL]}
         , runTest "SignedProjectionTB" def
         , runTest "SignedZero" def
+        , runTest "SignedZeroConstants" def
         , runTest "Signum" def
         ,
           -- vivado segfaults
@@ -1035,6 +1141,7 @@ runClashTest t3105Env = defaultMain
         ]
       , clashTestGroup "PrimitiveReductions"
         [ runTest "Lambda" def
+        , runTest "RearrangeConstant" def
         , runTest "ReplaceInt" def
         ]
       , clashTestGroup "RTree"
@@ -1042,6 +1149,7 @@ runClashTest t3105Env = defaultMain
         , runTest "TFold" def{hdlSim=[]}
         , runTest "TRepeat" def
         , runTest "TRepeat2" def
+        , runTest "TreeOfFunctions" def
         ]
       , clashTestGroup "Shadowing"
         [ runTest "T990" def
@@ -1061,6 +1169,9 @@ runClashTest t3105Env = defaultMain
           [ runTest "Blob" def
           ]
         , runTest "AndEnable" def
+        , runTest "ClockInTuple" def{hdlTargets=[VHDL]}
+        , outputTest "ClockInTuple" def{hdlTargets=[Verilog]}
+        , outputTest "ClocksResetSynchronizer" def{hdlTargets=[Verilog]}
         , runTest "Ram" def
         , clashTestGroup "Ram"
           [ runTest "RMultiTop" def
@@ -1159,6 +1270,20 @@ runClashTest t3105Env = defaultMain
                           , hdlSim = [IVerilog]
                           }
            in runTest "Test00" _opts
+        , runTest "HelperCalledTwice" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "NestedState" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "RegsInTuple" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "RegsInRecord" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "Fmap" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "PatternVariable" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "TupleArgument" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "CaseArgument" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "CaseResult" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "EtaReducedContinuation" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "ZeroWidthInput" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "PutChar" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
+        , runTest "DebugInfo" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog], clashFlags=["-g"]}
+        , runTest "CustomRepr" def{hdlTargets=[Verilog, SystemVerilog], hdlSim=[IVerilog]}
         ]
       , clashTestGroup "SynthesisAttributes"
         [ outputTest "Annotate" def{hdlTargets=[VHDL]}
@@ -1171,6 +1296,7 @@ runClashTest t3105Env = defaultMain
         , runTest "Product" def
         , outputTest "T3024" def{hdlTargets=[VHDL], hdlLoad = [], hdlSim = []}
         , outputTest "T3583" def{hdlSim=[]}
+        , runTest "RecordField" def
         ]
       , clashTestGroup "Testbench"
         [ runTest "TB" def{clashFlags=["-fclash-inline-limit=0"]}
@@ -1180,12 +1306,15 @@ runClashTest t3105Env = defaultMain
         [ runTest "TypeFamilyReduction" def{hdlSim=[]}
         , runTest "PolykindedDataFamily" def
         , runTest "NatExp" def{hdlSim=[]}
+        , runTest "ZeroWidthNewtypeField" def
         ]
       , clashTestGroup "TopEntity"
         -- VHDL tests disabled for now: I can't figure out how to generate a static name whilst retaining the ability to actually test..
         [ outputTest "PortGeneration" def
         , outputTest "PortNamesWithSingletonVector" def{hdlTargets=[Verilog]}
         , runTest "TopEntHOArg" def{buildTargets=BuildSpecific ["f"], hdlSim=[]}
+        , runTest "MapTopEntityLambda" def
+        , runTest "MapTopEntityTypeEquality" def
         , runTest "T701" def {hdlSim=[]}
         , runTest "T1033" def {hdlSim=[],buildTargets=BuildSpecific ["top"]}
         , outputTest "T1033" def
@@ -1212,6 +1341,9 @@ runClashTest t3105Env = defaultMain
             }
         , runTest "T1139" def{hdlSim=[]}
         , runTest "ZeroWidthPorts" def{hdlSim=[]}
+        , runTest "GeneratedPortNames" def{hdlSim=[], buildTargets=BuildSpecific ["top"]}
+        , runTest "UnnamedPorts" def{hdlSim=[], buildTargets=BuildSpecific ["top"]}
+        , outputTest "UnnamedPorts" def{hdlTargets=[Verilog]}
         , let _opts = def { hdlTargets=[Verilog]
                           , buildTargets=BuildSpecific ["PortNames_testBench"]
                           }
@@ -1297,7 +1429,9 @@ runClashTest t3105Env = defaultMain
         , runTest "Fold" def
         , runTest "FoldlFuns" def{hdlSim=[]}
         , runTest "Foldr" def
+        , runTest "FoldrClockReset" def
         , runTest "FoldrEmpty" def
+        , runTest "FunctionsSignalIndex" def
         , runTest "HOClock" def{hdlSim=[]}
         , runTest "HOPrim" def{hdlSim=[]}
         , runTest "Indices" def
@@ -1306,6 +1440,8 @@ runClashTest t3105Env = defaultMain
         , runTest "Minimum" def
         , runTest "MovingAvg" def{hdlSim=[]}
         , runTest "PatHOCon" def{hdlSim=[]}
+        , runTest "PolymorphicFunctions" def
+        , runTest "RearrangeFunctions" def{clashFlags=["-fclash-inline-limit=1000"]}
         , runTest "Scatter" def
         , runTest "Split" def{hdlSim=[]}
         , runTest "ToList" def
@@ -1313,6 +1449,14 @@ runClashTest t3105Env = defaultMain
 #if !defined(darwin_HOST_OS)
         , clashLibTest "UnconcatBitVectorLiteral" def{hdlTargets=[Verilog]}
 #endif
+        , runTest "UnrollPastInlineLimit" def
+        , clashTestVariants "InlineLimitPromoted"
+          [ runTest "UnrollPastInlineLimit" def{
+              hdlTargets=[VHDL]
+            , clashFlags=["-fclash-inline-limit=1", "-Werror=clash-inline-limit"]
+            , expectClashFail=Just (def, "[-Werror=clash-inline-limit]")
+            }
+          ]
         , runTest "VACC" def{hdlSim=[]}
         , runTest "VEmpty" def
         , runTest "VIndex" def{hdlSim=[]}
@@ -1322,6 +1466,7 @@ runClashTest t3105Env = defaultMain
         , runTest "VReplace" def
         , runTest "VReverse" def
         , runTest "VRotate" def
+        , runTest "VRotateConstant" def
         , runTest "VSelect" def
         , runTest "VecOfSum" def{hdlSim=[]}
         , runTest "T452" def{hdlSim=[]}

@@ -40,6 +40,7 @@ import           Data.Char               (ord)
 import           Data.Either             (partitionEithers)
 import           Data.Foldable           (Foldable(toList))
 import           Data.Functor            (($>))
+import qualified Data.Graph              as Graph
 import           Data.Hashable           (Hashable)
 import           Data.HashMap.Strict     (HashMap)
 import qualified Data.HashMap.Strict     as HashMap
@@ -93,7 +94,7 @@ import           Clash.Core.Subst
   (Subst (..), extendIdSubst, extendIdSubstList, extendInScopeId,
    extendInScopeIdList, mkSubst, substTm)
 import           Clash.Core.Term
-  (primMultiResult, MultiPrimInfo(..), Alt, LetBinding, Pat (..), Term (..), TickInfo (..), NameMod (..),
+  (primMultiResult, Alt, LetBinding, Pat (..), Term (..), TickInfo (..), NameMod (..),
    IsMultiPrim (..), Bind (..), bindToList, collectArgsTicks, collectTicks, collectBndrs, PrimInfo(primName), mkTicks, stripTicks)
 import           Clash.Core.TermInfo
 import           Clash.Core.TermLiteral (termToDataError)
@@ -103,7 +104,7 @@ import           Clash.Core.Type
   (LitTy (..), Type (..), TyVar, TypeView (..), coreView, coreView1, normalizeType,
    splitCoreFunForallTy, splitTyConAppM, stripAnnTypes, tyView)
 import           Clash.Core.Util
-  (splitShouldSplit, substArgTys, tyLitShow)
+  (sccLetBindings, splitShouldSplit, substArgTys, tyLitShow)
 import           Clash.Core.Var
   (Id, Var (..), mkLocalId, modifyVarName)
 import           Clash.Core.VarEnv
@@ -145,6 +146,12 @@ instPort pn = Identifier (Id.unsafeMake pn) Nothing
 -- due to being void.
 stripFiltered :: FilteredHWType -> HWType
 stripFiltered (FilteredHWType hwty _filtered) = hwty
+
+-- | Like 'stripFiltered', but also throws away synthesis attributes. Only the
+-- declaration of a signal or a port needs those. All other code looks at the
+-- structure of a type, and shouldn't see them.
+stripFilteredAndAttributes :: FilteredHWType -> HWType
+stripFilteredAndAttributes = snd . stripAttributes . stripFiltered
 
 -- | Strip as many "Void" layers as possible. Might still return a Void if the
 -- void doesn't contain a hwtype.
@@ -208,12 +215,14 @@ unsafeCoreTypeToHWType sp loc builtInTranslation reprs m ty =
   either (\msg -> throw (ClashException sp (loc ++ msg) Nothing)) id <$>
     coreTypeToHWType builtInTranslation reprs m ty
 
--- | Same as @unsafeCoreTypeToHWTypeM@, but discards void filter information
+-- | Same as @unsafeCoreTypeToHWTypeM@, but discards void filter information and
+-- synthesis attributes
 unsafeCoreTypeToHWTypeM'
   :: String
   -> Type
   -> NetlistMonad HWType
-unsafeCoreTypeToHWTypeM' loc ty = stripFiltered <$> unsafeCoreTypeToHWTypeM loc ty
+unsafeCoreTypeToHWTypeM' loc ty =
+  stripFilteredAndAttributes <$> unsafeCoreTypeToHWTypeM loc ty
 
 -- | Converts a Core type to a HWType within the NetlistMonad; errors on failure
 unsafeCoreTypeToHWTypeM
@@ -230,13 +239,14 @@ unsafeCoreTypeToHWTypeM loc ty = do
   htyCache Lens..= htm1
   return hty
 
--- | Same as @coreTypeToHWTypeM@, but discards void filter information
+-- | Same as @coreTypeToHWTypeM@, but discards void filter information and
+-- synthesis attributes
 coreTypeToHWTypeM'
   :: Type
   -- ^ Type to convert to HWType
   -> NetlistMonad (Maybe HWType)
 coreTypeToHWTypeM' ty =
-  fmap stripFiltered <$> coreTypeToHWTypeM ty
+  fmap stripFilteredAndAttributes <$> coreTypeToHWTypeM ty
 
 
 -- | Converts a Core type to a HWType within the NetlistMonad; 'Nothing' on failure
@@ -488,7 +498,7 @@ mkADT builtInTranslation reprs m tyString tc args = case tyConDataCons (UniqMap.
                 labels1     = filter fst (zip areNotVoids labels0)
                 labels2     = map snd labels1
              in return (Just labels2)
-        let hwty = Product tcName labelsM (map stripFiltered elemTys)
+        let hwty = Product tcName labelsM (map stripFilteredAndAttributes elemTys)
         return (FilteredHWType hwty argHTyss1)
 
       -- Either none of the constructors have fields, or they have been filtered
@@ -522,7 +532,7 @@ mkADT builtInTranslation reprs m tyString tc args = case tyConDataCons (UniqMap.
       (_,elemHTys) ->
         return $ FilteredHWType (SP tcName $ zipWith
           (\dc tys ->  ( nameOcc (dcName dc), tys))
-          dcs (map stripFiltered <$> elemHTys)) argHTyss1
+          dcs (map stripFilteredAndAttributes <$> elemHTys)) argHTyss1
 
 -- | Determine whether a data constructor has unconstrained existential type
 -- variables, i.e. those that cannot be inferred by the (potential) constraints
@@ -862,6 +872,30 @@ mkUniqueNormalized is0 topMM (args, binds, res) = do
       let binds1 = zip bndrs1 (map (substTm "mkUniqueNormalized2" substArgs1) exprs)
       return (wereVoids, iports, iwrappers, [], [], binds1, Nothing)
 
+-- | Order let-bindings such that every variable is assigned before it is read.
+-- Needed for sequential HDL, as it executes its statements in order. Fails if
+-- there is no such order.
+sortSequentialBindings :: [LetBinding] -> NetlistMonad [LetBinding]
+sortSequentialBindings = traverse acyclic . sccLetBindings
+ where
+  acyclic = \case
+    Graph.AcyclicSCC bind -> pure bind
+    Graph.CyclicSCC binds -> do
+      (_, sp) <- Lens.use curCompNm
+      throw (ClashException sp ($(curLoc) ++ "\n" ++ [I.i|
+        Can't generate sequential HDL for variables that are defined in terms of
+        each other:
+
+          #{showPpr (map fst binds)}
+
+        The function given to 'mealyIO' is translated to a list of assignments
+        that are executed in order, but there's no order in which every variable
+        is assigned before it is used.
+
+        If this is a vector whose elements depend on each other, define its
+        elements as separate variables.
+      |]) Nothing)
+
 -- | Produce a 'Just' when predicate is True, else Nothing
 orNothing :: Bool -> a -> Maybe a
 orNothing True a = Just a
@@ -928,9 +962,8 @@ renameBinder binds (i, collectArgsTicks -> (k, args, ticks)) = withTicks ticks $
   goMulti :: PrimInfo -> CompiledPrimitive -> NetlistMonad [(Id, Id)]
   goMulti pInfo (BlackBoxHaskell{function=(_, function)}) = do
     tcm <- Lens.view tcCache
-    let mpInfo@MultiPrimInfo{mpi_resultTypes} = multiPrimInfo' tcm pInfo
-    let (args1, resIds) = splitMultiPrimArgs mpInfo args
-    funRes <- preserveVarEnv (function False (primName pInfo) args1 mpi_resultTypes)
+    let (args1, resIds) = splitMultiPrimArgs (multiPrimInfo' tcm pInfo) args
+    funRes <- preserveVarEnv (function False (primName pInfo) args1 (map coreTypeOf resIds))
     let BlackBoxMeta{bbResultNames} = either error fst funRes
     go (primName pInfo) resIds args1 bbResultNames
   goMulti _ _ = pure []
@@ -1067,7 +1100,7 @@ idToOutPort var = do
 
 idToPort :: Id -> NetlistMonad (Maybe (Identifier, HWType))
 idToPort var = do
-  hwTy <- unsafeCoreTypeToHWTypeM' $(curLoc) (coreTypeOf var)
+  hwTy <- stripFiltered <$> unsafeCoreTypeToHWTypeM $(curLoc) (coreTypeOf var)
   if isVoid hwTy
     then return Nothing
     else return (Just (Id.unsafeFromCoreId var, hwTy))
@@ -1152,8 +1185,10 @@ extendPorts :: [PortName] -> [Maybe PortName]
 extendPorts ps = map Just ps ++ repeat Nothing
 
 -- | Prefix given string before portnames /except/ when this string is empty.
+-- Unnamed ports stay unnamed: 'expandTopEntity' generates a name for them.
 prefixParent :: String -> PortName -> PortName
 prefixParent ""     p                   = p
+prefixParent _      (PortName "")       = PortName ""
 prefixParent parent (PortName p)        = PortName (parent <> "_" <> p)
 prefixParent parent (PortProduct "" ps) = PortProduct parent ps
 prefixParent parent (PortProduct p ps)  = PortProduct (parent <> "_" <> p) ps
@@ -1511,8 +1546,11 @@ genComponentName
   -- ^ Create component name based on this Core Id
   -> Text
 genComponentName newInlineStrat prefixM nm =
-  Text.intercalate "_" (prefix ++ [fn1])
+  Text.take maxLength (Text.intercalate "_" (prefix ++ [fn1]))
  where
+  -- The name of a component is also a file name, which most file systems limit
+  -- to 255 characters. Leave room for a file extension and a unique suffix.
+  maxLength = 240
   nm0 = Text.splitOn "." (nameOcc (varName nm))
   fn0 = Id.stripDollarPrefixes (last nm0)
   fn1 = if Text.null fn0 then "Component" else fn0
@@ -2136,7 +2174,12 @@ expandTopEntityOrErrM
 expandTopEntityOrErrM ihwtys ohwty topM = do
   is <- identifierSetM id
   let eTop = expandTopEntityOrErr ihwtys ohwty topM
-  let ete = evalState (traverse (either Id.addRaw Id.makeBasic) eTop) (Id.clearSet is)
+  let
+    ete = flip evalState (Id.clearSet is) $ do
+      -- Names given by the user are added first, such that no name is generated
+      -- that the user gave to another port.
+      ete0 <- traverse (either (fmap Right . Id.addRaw) (pure . Left)) eTop
+      traverse (either Id.makeBasic pure) ete0
   Id.addMultiple (toList ete)
   pure ete
 

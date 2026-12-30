@@ -50,11 +50,17 @@ import           Clash.Core.Var
 import           Clash.Core.VarEnv
 import           Clash.Debug
 import qualified Clash.Normalize.Primitives as NP (removedArg, undefined, undefinedX)
+import           Clash.Normalize.Util                    (substWithTyEqKeepProof)
+import qualified Clash.Sized.Internal.BitVector
+import qualified Clash.Sized.Internal.Index
+import qualified Clash.Sized.Internal.Signed
+import qualified Clash.Sized.Internal.Unsigned
 import           Clash.Unique
 import           Clash.Util                              (curLoc)
 import           Clash.Util.Supply                (Supply, freshId)
 
 import           Clash.GHC.Evaluator.Primitive
+import           Clash.GHC.Evaluator.Primitives.GHC.Base (unfoldStringLiteral)
 
 evaluator :: Evaluator
 evaluator = Evaluator
@@ -332,6 +338,12 @@ apply tcm pVal@(PrimVal (PrimInfo{primType}) tys vs) x m
   = setTerm (TyApp (Prim NP.undefined) ty) m
  where
   ty = piResultTys tcm primType (tys ++ map (inferCoreTypeOf tcm . valToTerm) vs ++ [varType x])
+-- 'Clash.Normalize.Transformations.Specialize.specialize' drops the type
+-- arguments in calls to top entities. Take them from the type equality
+-- constraints instead.
+apply tcm v@TyLambda{} x m
+  | Lam x' e <- substWithTyEqKeepProof (valToTerm v)
+  = apply tcm (Lambda x' e) x m
 
 apply _ v _ m = error $ "Evaluator.apply: Not a lambda: " ++ show v ++ "\n" ++ show m
 
@@ -373,6 +385,8 @@ instantiate _ p _ _ = error $ "Evaluator.instantiate: Not a tylambda: " ++ show 
 
 -- | Evaluate a case-expression
 scrutinise :: TyConMap -> Value -> Type -> [Alt] -> Machine -> Machine
+scrutinise tcm (unfoldStringLiteral tcm -> Just v) altTy alts m =
+  scrutinise tcm v altTy alts m
 scrutinise _tcm v _altTy [] m = setTerm (valToTerm v) m
 -- [Note: empty case expressions]
 --
@@ -380,11 +394,9 @@ scrutinise _tcm v _altTy [] m = setTerm (valToTerm v) m
 -- are used to indicate that the `whnf` function was called the context of a
 -- case-expression, which means certain special primitives must be forced.
 -- See also [Note: forcing special primitives]
-scrutinise _tcm (Lit l) _altTy alts m = case alts of
+scrutinise _tcm (Lit l) altTy alts m = case alts of
   (DefaultPat, altE):alts1 -> setTerm (go altE alts1) m
-  _ -> let term = go (error $ "Evaluator.scrutinise: no match "
-                    <> showPpr (Case (valToTerm (Lit l)) (ConstTy Arrow) alts)) alts
-        in setTerm term m
+  _ -> setTerm (go (noAlternative altTy) alts) m
  where
   go def [] = def
   go _ ((LitPat l1,altE):_) | l1 == l = altE
@@ -421,11 +433,12 @@ scrutinise _tcm (Lit l) _altTy alts m = case alts of
       in  substTm "Evaluator.scrutinise" subst1 altE
   go def (_:alts1) = go def alts1
 
-scrutinise tcm (DC dc xs) _altTy alts m
-  | (m1,altE):_ <- [ bindFields altDc tvs pxs altE
-                   | (DataPat altDc tvs pxs,altE) <- alts, altDc == dc ] ++
-                   [ (m,altE) | (DefaultPat,altE) <- alts ]
-  = setTerm altE m1
+scrutinise tcm (DC dc xs) altTy alts m
+  = case [ bindFields altDc tvs pxs altE
+         | (DataPat altDc tvs pxs,altE) <- alts, altDc == dc ] ++
+         [ (m,altE) | (DefaultPat,altE) <- alts ] of
+      (m1,altE):_ -> setTerm altE m1
+      [] -> setTerm (noAlternative altTy) m
  where
   -- Bind the fields used by the alternative on the heap instead of
   -- substituting them into it, so they are evaluated at most once.
@@ -446,12 +459,14 @@ scrutinise _tcm v@(PrimVal p _ vs) altTy alts m
   | isUndefinedPrimVal v
   = setTerm (TyApp (Prim NP.undefined) altTy) m
 
+  | altE:_ <- [ substInAlt dc [] pxs [] (map Literal fields) altE
+              | (DataPat dc [] pxs,altE) <- alts, Just fields <- [conFields] ]
+  = setTerm altE m
+
   | any (\case {(LitPat {},_) -> True; _ -> False}) alts
   = case alts of
       ((DefaultPat,altE):alts1) -> setTerm (go altE alts1) m
-      _ -> let term = go (error $ "Evaluator.scrutinise: no match "
-                        <> showPpr (Case (valToTerm v) (ConstTy Arrow) alts)) alts
-            in setTerm term m
+      _ -> setTerm (go (noAlternative altTy) alts) m
  where
   go def [] = def
   go _   ((LitPat l1,altE):_) | l1 == l = altE
@@ -470,8 +485,38 @@ scrutinise _tcm v@(PrimVal p _ vs) altTy alts m
           | [_,Lit l0] <- vs -> l0
         _ -> error ("scrutinise: " ++ showPpr (Case (valToTerm v) (ConstTy Arrow) alts))
 
+  -- The fields of the constructor that a literal of a number type stands for
+  conFields
+    | primName p == showt 'Clash.Sized.Internal.BitVector.fromInteger##
+    , [Lit msk, Lit (IntegerLiteral i)] <- vs
+    = Just [msk, WordLiteral i]
+    | primName p == showt 'Clash.Sized.Internal.BitVector.fromInteger#
+    , [_,Lit msk,Lit (IntegerLiteral i)] <- vs
+    = Just [msk, NaturalLiteral i]
+    | primName p == showt 'Clash.Sized.Internal.Index.fromInteger#
+    , [_,Lit i] <- vs
+    = Just [i]
+    | primName p == showt 'Clash.Sized.Internal.Signed.fromInteger#
+    , [_,Lit i] <- vs
+    = Just [i]
+    | primName p == showt 'Clash.Sized.Internal.Unsigned.fromInteger#
+    , [_,Lit (IntegerLiteral i)] <- vs
+    = Just [NaturalLiteral i]
+    | otherwise
+    = Nothing
+
+scrutinise _tcm _v _altTy [(DefaultPat,altE)] m = setTerm altE m
+
 scrutinise _tcm v _altTy alts _ =
   error ("scrutinise: " ++ showPpr (Case (valToTerm v) (ConstTy Arrow) alts))
+
+-- | The result of a case-expression without an alternative for its subject.
+--
+-- ANF binds the fields that an alternative uses outside of that alternative, so
+-- @case x of {Left y -> f y; Right z -> z}@ gives @y = case x of Left y1 -> y1@.
+-- If @x@ is a @Right@, nothing uses @y@, but the evaluator can still get to it.
+noAlternative :: Type -> Term
+noAlternative = TyApp (Prim NP.undefined)
 
 substInAlt :: DataCon -> [TyVar] -> [Id] -> [Type] -> [Term] -> Term -> Term
 substInAlt dc tvs xs tys tms e = substTm "Evaluator.substInAlt" subst e
