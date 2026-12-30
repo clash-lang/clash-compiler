@@ -91,7 +91,9 @@ iterateTF' bbCtx
     ] <- tInputs bbCtx
   , let aTemplateType = [Typ (Just 2)]
   , let inst arg = instHO bbCtx 1 (aType, aTemplateType) [(arg, aTemplateType)]
-  = declarationReturn bbCtx "iterateI" (fmap pure . Prim.vec =<< iterateNM (fromInteger n) inst a)
+  = declarationReturn bbCtx "iterateI" $ do
+      a0 <- Prim.toIdentifier "iterateI_start" a
+      pure <$> (Prim.vec =<< iterateNM (fromInteger n) inst a0)
   | otherwise
   =  error $ "Unexpected number of arguments: " ++ show (length (bbInputs bbCtx))
 
