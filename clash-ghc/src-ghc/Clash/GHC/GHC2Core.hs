@@ -131,7 +131,7 @@ import GHC.Types.Var.Set (isEmptyVarSet)
 
 -- Local imports
 import           Clash.Annotations.Primitive (extractPrim)
-import           Clash.Annotations.SynthesisAttributes (Annotate, Attr(..))
+import           Clash.Annotations.SynthesisAttributes (Annotate, Attr(..), annotateReg)
 import qualified Clash.Core.DataCon          as C
 import qualified Clash.Core.Literal          as C
 import qualified Clash.Core.Name             as C
@@ -144,10 +144,15 @@ import qualified Clash.Core.Var              as C
 import qualified Clash.Data.UniqMap          as C
 import           Clash.Driver.Types          (ClashOpts, HasClashOpts(..))
 import           Clash.Driver.Warning        (CanWarn(..), PendingWarning)
+import qualified Clash.Magic
 import           Clash.Normalize.Primitives  as C
 import           Clash.Primitives.Types      hiding (name)
+import qualified Clash.Signal.Bundle
+import qualified Clash.Signal.Internal
+import qualified Clash.Sized.Internal.BitVector
 import           Clash.Unique                (fromGhcUnique)
 import           Clash.Util
+import qualified Clash.XException
 import           Clash.GHC.Util
 
 instance Hashable Name where
@@ -505,19 +510,19 @@ coreToTerm primMap unlocs = term
       = term' e
       where
         -- Remove most Signal transformers
-        go "Clash.Signal.Internal.mapSignal#"  args
+        go $(namePat 'Clash.Signal.Internal.mapSignal#)  args
           | length args == 5
           = term (App (args!!3) (args!!4))
-        go "Clash.Signal.Internal.signal#"     args
+        go $(namePat 'Clash.Signal.Internal.signal#)     args
           | length args == 3
           = term (args!!2)
-        go "Clash.Signal.Internal.appSignal#"  args
+        go $(namePat 'Clash.Signal.Internal.appSignal#)  args
           | length args == 5
           = term (App (args!!3) (args!!4))
-        go "Clash.Signal.Internal.joinSignal#" args
+        go $(namePat 'Clash.Signal.Internal.joinSignal#) args
           | length args == 3
           = term (args!!2)
-        go "Clash.Signal.Bundle.vecBundle#"    args
+        go $(namePat 'Clash.Signal.Bundle.vecBundle#)    args
           | length args == 4
           = term (args!!3)
         --- Remove `$`
@@ -537,40 +542,40 @@ coreToTerm primMap unlocs = term
         go nm args
           | nm == showt 'GHC.Stack.withFrozenCallStack, length args == 3
           = term (App (args!!2) (args!!1))
-        go "Clash.Sized.BitVector.Internal.checkUnpackUndef" args
+        go $(namePat 'Clash.Sized.Internal.BitVector.checkUnpackUndef) args
           | [_nTy,_aTy,_kn,_typ,f] <- args
           = term f
-        go "Clash.Magic.prefixName" args
+        go $(namePat 'Clash.Magic.prefixName) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.PrefixName <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.suffixName" args
+        go $(namePat 'Clash.Magic.suffixName) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SuffixName <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.suffixNameFromNat" args
+        go $(namePat 'Clash.Magic.suffixNameFromNat) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SuffixName <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.suffixNameP" args
+        go $(namePat 'Clash.Magic.suffixNameP) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SuffixNameP <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.suffixNameFromNatP" args
+        go $(namePat 'Clash.Magic.suffixNameFromNatP) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SuffixNameP <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.setName" args
+        go $(namePat 'Clash.Magic.setName) args
           | [Type nmTy,_aTy,f] <- args
           = C.Tick <$> (C.NameMod C.SetName <$> coreToType nmTy) <*> term f
-        go "Clash.Magic.deDup" args
+        go $(namePat 'Clash.Magic.deDup) args
           | [_aTy,f] <- args
           = C.Tick C.DeDup <$> term f
-        go "Clash.Magic.noDeDup" args
+        go $(namePat 'Clash.Magic.noDeDup) args
           | [_aTy,f] <- args
           = C.Tick C.NoDeDup <$> term f
-        go "Clash.Magic.clashSimulation" _
+        go $(namePat 'Clash.Magic.clashSimulation) _
           = C.Data <$> coreToDataCon falseDataCon
-        go "Clash.XException.xToErrorCtx" args
+        go $(namePat 'Clash.XException.xToErrorCtx) args
           -- xToErrorCtx :: forall a. String -> a -> a
           | [_ty, _msg, x] <- args
           = term x
-        go "Clash.Annotations.SynthesisAttributes.annotateReg" args
+        go $(namePat 'Clash.Annotations.SynthesisAttributes.annotateReg) args
           | [ Type nTy, _domTy, _aTy, attrs, x] <- args
           = C.Tick <$> (C.Attributes <$> coreToType nTy <*> term attrs) <*> term x
         go nm args
